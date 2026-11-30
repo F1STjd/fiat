@@ -4,6 +4,8 @@ import std;
 
 import :trace;
 import :stage;
+import :operations;
+import :kernel;
 
 namespace fiat
 {
@@ -98,7 +100,7 @@ port_mismatch_message() -> graph_message<160UZ>
   result.append_number(Position);
   result.append(" expects ");
   result.append(scalar_name<Expected>);
-  result.append(" but_received ");
+  result.append(" but received ");
   result.append(scalar_name<Actual>);
   return result;
 }
