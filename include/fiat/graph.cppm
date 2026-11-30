@@ -1054,10 +1054,10 @@ repeat(PassBuilder build_pass)
     "graph_node");
 
   std::array<pass_tuple, Count> passes {};
-  for (const auto pass : std::views::indices(static_cast<std::uint32_t>(Count)))
-  {
-    passes[ pass ] = build_pass(pass);
-  }
+  std::ranges::transform(
+    std::views::indices(static_cast<std::uint32_t>(Count)),
+    passes.begin(),
+    build_pass);
 
   const auto all_ports = collect_pass_ports(passes);
   validate_repeat_passes<Count, std::tuple_size_v<decltype(all_ports)> / Count>(
