@@ -1083,4 +1083,132 @@ repeat(PassBuilder build_pass)
   }
 }
 
+export
+template<
+  std::uint32_t Buckets,
+  std::uint32_t Companions = 0U,
+  class Key,
+  class... Arguments
+>
+consteval auto
+stable_bucket_partition_nodes(
+  std::uint32_t count, Key key, Arguments... arguments)
+{
+  static_assert(
+    Buckets >= 1U, "fiat::stable_bucket_partition needs at least one bucket");
+  static_assert(
+    Companions <= 1U,
+    "fiat::stable_bucket_partition carries at most one companion");
+  if (count == 0U)
+  {
+    graph_error("fiat::stable_bucket_partition needs at least one element");
+  }
+
+  constexpr std::uint32_t default_group_size {256U};
+  const std::size_t       element_count {count};
+  const std::size_t       element_bytes {
+    std::saturating_mul(element_count, sizeof(std::uint32_t)),
+  };
+  const std::size_t tile_count {
+    (element_count + std::size_t {default_group_size} - 1UZ) /
+      std::size_t {default_group_size},
+  };
+  const std::size_t table_words {
+    std::saturating_mul(std::size_t {Buckets}, tile_count),
+  };
+  const std::size_t table_bytes {
+    std::saturating_mul(table_words, sizeof(std::uint32_t)),
+  };
+
+  const graph_buffer<std::uint32_t> keys_input {
+    .identity            = 0UZ,
+    .allocation_identity = 0UZ,
+    .bytes               = element_bytes,
+    .region              = graph_buffer_region::external,
+    .initially_available = true,
+  };
+  const graph_buffer<std::uint32_t> values_input {
+    .identity            = 1UZ,
+    .allocation_identity = 1UZ,
+    .bytes               = element_bytes,
+    .region              = graph_buffer_region::external,
+    .initially_available = true,
+  };
+  const graph_buffer<std::uint32_t> keys_output {
+    .identity            = 2UZ,
+    .allocation_identity = 2UZ,
+    .bytes               = element_bytes,
+    .region              = graph_buffer_region::external,
+    .initially_available = false,
+  };
+  const graph_buffer<std::uint32_t> values_output {
+    .identity            = 3UZ,
+    .allocation_identity = 3UZ,
+    .bytes               = element_bytes,
+    .region              = graph_buffer_region::external,
+    .initially_available = false,
+  };
+  const graph_buffer<std::uint32_t> histogram {
+    .identity            = 4UZ,
+    .allocation_identity = 4UZ,
+    .bytes               = table_bytes,
+    .region              = graph_buffer_region::table,
+    .initially_available = false,
+  };
+  const graph_buffer<std::uint32_t> offsets {
+    .identity            = 5UZ,
+    .allocation_identity = 4UZ,
+    .bytes               = table_bytes,
+    .region              = graph_buffer_region::table,
+    .initially_available = false,
+  };
+
+  if constexpr (Companions == 0U)
+  {
+    return std::tuple {
+      make_node(
+        tile_histogram<Buckets>(key, arguments...), keys_input, histogram),
+      make_node(exclusive_scan(plus {}, 0U), histogram, offsets),
+      make_node(
+        stable_scatter<Buckets, 0U>(key, arguments...),
+        keys_input,
+        keys_output,
+        offsets,
+        unbound_buffer<std::uint32_t>,
+        unbound_buffer<std::uint32_t>),
+    };
+  }
+  else
+  {
+    return std::tuple {
+      make_node(
+        tile_histogram<Buckets>(key, arguments...), keys_input, histogram),
+      make_node(exclusive_scan(plus {}, 0U), histogram, offsets),
+      make_node(
+        stable_scatter<Buckets, 1U>(key, arguments...),
+        keys_input,
+        keys_output,
+        offsets,
+        values_input,
+        values_output),
+    };
+  }
+}
+
+export
+template<
+  std::uint32_t Buckets,
+  std::uint32_t Companions = 0U,
+  class Key,
+  class... Arguments
+>
+consteval auto
+stable_bucket_partition(std::uint32_t count, Key key, Arguments... arguments)
+{
+  return std::apply(
+    [](auto... nodes) -> auto { return make_graph(std::move(nodes)...); },
+    stable_bucket_partition_nodes<Buckets, Companions>(
+      count, key, arguments...));
+}
+
 } // namespace fiat
