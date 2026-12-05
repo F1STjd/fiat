@@ -10,6 +10,11 @@ endif()
 
 project(fiat LANGUAGES CXX)
 
+set(VKPP_TARGET_ARCHITECTURE "x86-64-v3" CACHE STRING "Target CPU architecture for -march in Release builds (empty for none)")
+if(PROJECT_IS_TOP_LEVEL AND VKPP_TARGET_ARCHITECTURE)
+  add_compile_options($<$<CONFIG:Release>:-march=${VKPP_TARGET_ARCHITECTURE}>)
+endif()
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ProjectWarnings.cmake")
 
 add_library(fiat STATIC)
