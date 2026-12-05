@@ -13,7 +13,8 @@ foreach(
 endforeach()
 
 add_executable(fiat_struct_probe struct_probe.cpp)
-target_link_libraries(fiat_struct_probe PRIVATE fiat::fiat stdc++exp)
+target_link_libraries(fiat_struct_probe PRIVATE fiat::fiat)
+target_link_libraries(fiat_struct_probe PRIVATE $<$<PLATFORM_ID:Windows>:stdc++exp>)
 set_target_properties(fiat_struct_probe PROPERTIES CXX_MODULE_STD ON)
 vkpp_enable_warnings(fiat_struct_probe)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
