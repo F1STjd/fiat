@@ -42,8 +42,14 @@ vkpp_enable_warnings(fiat)
 
 target_compile_options(fiat PUBLIC $<$<CXX_COMPILER_ID:GNU>:-freflection>)
 
-find_program(FIAT_SPIRV_AS spirv-as REQUIRED HINTS "$ENV{VULKAN_SDK}/Bin")
-find_program(FIAT_SPIRV_VAL spirv-val REQUIRED HINTS "$ENV{VULKAN_SDK}/Bin")
+find_program(
+  FIAT_SPIRV_AS spirv-as
+  REQUIRED
+  HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
+find_program(
+  FIAT_SPIRV_VAL spirv-val
+  REQUIRED
+  HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
 
 set(FIAT_TEMPLATE_DIR "${CMAKE_CURRENT_BINARY_DIR}/templates")
 set(FIAT_TEMPLATE_OUTPUTS)
