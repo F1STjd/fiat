@@ -1,0 +1,333 @@
+; fiat subgroup reduce template (CA4). @ELEMENT@ = float | int | uint,
+; @RECONVERGENCE_EXTENSION@ / @RECONVERGENCE_MODE@ = SPV_KHR_subgroup_uniform_control_flow /
+; SubgroupUniformControlFlowKHR or SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR
+; (CMake configure_file). Assembled with spirv-as --target-env spv1.6, validated with
+; spirv-val --target-env spv1.6. Same push block, splice imports and last-workgroup pattern as
+; reduce.spvasm.in; only %tree changes. The splicer replaces the Import declarations of
+; %fiat_operation (map, T -> T), %fiat_combine (T, T -> T), and %fiat_epilogue (T -> T) with
+; the traced definitions, and removes OpCapability Linkage plus the LinkageAttributes decorations.
+; Device needs subgroup operations BASIC | SHUFFLE in compute. Contract (Vulkan-pp selects this
+; variant only then): group_size is a multiple of SubgroupSize and the pipeline uses
+; REQUIRE_FULL_SUBGROUPS, so every subgroup is full and
+; rank = SubgroupId * SubgroupSize + SubgroupLocalInvocationId is a bijection onto [0, group_size).
+; %tree: an ordered butterfly in each subgroup (OpGroupNonUniformShuffleXor, strides 1, 2, 4, ...;
+; the lane with the stride bit set combines (peer, own), so every lane holds its subgroup's
+; reduction in rank order), lane 0 of each subgroup writes it to %shared_values[SubgroupId], one
+; barrier, then subgroup 0 folds the subgroup totals in chunks of SubgroupSize (identity pads the
+; last chunk; combine (carry, chunk)). Only subgroup 0 returns the workgroup value; %is_first is
+; rank 0, which lies in subgroup 0. One barrier per %tree instead of 2 + log2(group_size).
+; Every subgroup operation and barrier is in workgroup-uniform control flow.
+; Combine must be associative and commutative (grid-stride accumulation); identity is applied
+; once per invocation and as padding.
+; Invariant (one reader per element): no invocation writes any input element; every
+; cross-element value moves through workgroup memory or the context scratch, so the input is
+; never aliased by an output and stays unchanged.
+; Push block (fiat stage protocol): input @0, result @8, scratch @16, count @24, first @28 (unused),
+; argument words @32; word 0 is the identity, the map and epilogue arguments follow.
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability VulkanMemoryModel
+               OpCapability VulkanMemoryModelDeviceScope
+               OpCapability GroupNonUniform
+               OpCapability GroupNonUniformShuffle
+               OpCapability Linkage
+               OpExtension "@RECONVERGENCE_EXTENSION@"
+       %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %main "fiat_reduce" %local_id %group_id %group_count %subgroup_size %subgroup_count %subgroup_id %subgroup_lane %push %shared_values %shared_flag
+               OpExecutionModeId %main LocalSizeId %group_size %one %one
+               OpExecutionMode %main @RECONVERGENCE_MODE@
+               OpDecorate %fiat_operation LinkageAttributes "fiat_operation" Import
+               OpDecorate %fiat_combine LinkageAttributes "fiat_combine" Import
+               OpDecorate %fiat_epilogue LinkageAttributes "fiat_epilogue" Import
+               OpDecorate %local_id BuiltIn LocalInvocationId
+               OpDecorate %group_id BuiltIn WorkgroupId
+               OpDecorate %group_count BuiltIn NumWorkgroups
+               OpDecorate %subgroup_size BuiltIn SubgroupSize
+               OpDecorate %subgroup_count BuiltIn NumSubgroups
+               OpDecorate %subgroup_id BuiltIn SubgroupId
+               OpDecorate %subgroup_lane BuiltIn SubgroupLocalInvocationId
+               OpDecorate %group_size SpecId 0
+               OpDecorate %element_pointer ArrayStride 4
+               OpDecorate %argument_array ArrayStride 4
+               OpDecorate %partials_array ArrayStride 4
+               OpDecorate %scratch_type Block
+               OpMemberDecorate %scratch_type 0 Offset 0
+               OpMemberDecorate %scratch_type 1 Offset 4
+               OpMemberDecorate %scratch_type 2 Offset 8
+               OpDecorate %push_type Block
+               OpMemberDecorate %push_type 0 Offset 0
+               OpMemberDecorate %push_type 1 Offset 8
+               OpMemberDecorate %push_type 2 Offset 16
+               OpMemberDecorate %push_type 3 Offset 24
+               OpMemberDecorate %push_type 4 Offset 28
+               OpMemberDecorate %push_type 5 Offset 32
+       %void = OpTypeVoid
+       %bool = OpTypeBool
+      %float = OpTypeFloat 32
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+%argument_count = OpConstant %uint 24
+%argument_array = OpTypeArray %uint %argument_count
+     %uint_3 = OpTypeVector %uint 3
+%element_pointer = OpTypePointer PhysicalStorageBuffer %@ELEMENT@
+%partials_array = OpTypeRuntimeArray %@ELEMENT@
+%scratch_type = OpTypeStruct %uint %@ELEMENT@ %partials_array
+%scratch_pointer = OpTypePointer PhysicalStorageBuffer %scratch_type
+%scratch_uint_pointer = OpTypePointer PhysicalStorageBuffer %uint
+%scratch_element_pointer = OpTypePointer PhysicalStorageBuffer %@ELEMENT@
+  %push_type = OpTypeStruct %element_pointer %element_pointer %scratch_pointer %uint %uint %argument_array
+%push_pointer = OpTypePointer PushConstant %push_type
+%push_uint_pointer = OpTypePointer PushConstant %uint
+%push_element_pointer = OpTypePointer PushConstant %element_pointer
+%push_scratch_pointer = OpTypePointer PushConstant %scratch_pointer
+%input_uint_3_pointer = OpTypePointer Input %uint_3
+%input_uint_pointer = OpTypePointer Input %uint
+%main_type = OpTypeFunction %void
+%operation_type = OpTypeFunction %@ELEMENT@ %@ELEMENT@
+%combine_type = OpTypeFunction %@ELEMENT@ %@ELEMENT@ %@ELEMENT@
+       %zero = OpConstant %uint 0
+        %one = OpConstant %uint 1
+        %two = OpConstant %uint 2
+      %three = OpConstant %uint 3
+%argument_member_index = OpConstant %uint 5
+     %device = OpConstant %uint 1
+  %workgroup = OpConstant %uint 2
+   %subgroup = OpConstant %uint 3
+; 24840 = AcquireRelease | WorkgroupMemory | MakeAvailable | MakeVisible
+; 24904 also sets UniformMemory for the last-ticket handoff.
+%semantics_workgroup = OpConstant %uint 24840
+%semantics_handoff = OpConstant %uint 24904
+%semantics_device = OpConstant %uint 72
+%semantics_release = OpConstant %uint 68
+ %group_size = OpSpecConstant %uint 256
+%shared_array = OpTypeArray %@ELEMENT@ %group_size
+%shared_array_pointer = OpTypePointer Workgroup %shared_array
+%shared_element_pointer = OpTypePointer Workgroup %@ELEMENT@
+%shared_uint_pointer = OpTypePointer Workgroup %uint
+   %local_id = OpVariable %input_uint_3_pointer Input
+   %group_id = OpVariable %input_uint_3_pointer Input
+%group_count = OpVariable %input_uint_3_pointer Input
+%subgroup_size = OpVariable %input_uint_pointer Input
+%subgroup_count = OpVariable %input_uint_pointer Input
+%subgroup_id = OpVariable %input_uint_pointer Input
+%subgroup_lane = OpVariable %input_uint_pointer Input
+       %push = OpVariable %push_pointer PushConstant
+%shared_values = OpVariable %shared_array_pointer Workgroup
+%shared_flag = OpVariable %shared_uint_pointer Workgroup
+%fiat_operation = OpFunction %@ELEMENT@ None %operation_type
+%operation_parameter = OpFunctionParameter %@ELEMENT@
+               OpFunctionEnd
+%fiat_combine = OpFunction %@ELEMENT@ None %combine_type
+%combine_left = OpFunctionParameter %@ELEMENT@
+%combine_right = OpFunctionParameter %@ELEMENT@
+               OpFunctionEnd
+%fiat_epilogue = OpFunction %@ELEMENT@ None %operation_type
+%epilogue_parameter = OpFunctionParameter %@ELEMENT@
+               OpFunctionEnd
+       %tree = OpFunction %@ELEMENT@ None %operation_type
+ %tree_value = OpFunctionParameter %@ELEMENT@
+ %tree_entry = OpLabel
+%tree_subgroup_size = OpLoad %uint %subgroup_size
+%tree_subgroup_count = OpLoad %uint %subgroup_count
+%tree_subgroup_id = OpLoad %uint %subgroup_id
+ %tree_lane = OpLoad %uint %subgroup_lane
+%tree_identity_member = OpAccessChain %push_uint_pointer %push %argument_member_index %zero
+%tree_identity_bits = OpLoad %uint %tree_identity_member
+%tree_identity = OpBitcast %@ELEMENT@ %tree_identity_bits
+ %tree_width = OpExtInst %uint %glsl UMin %group_size %tree_subgroup_size
+               OpBranch %tree_lane_header
+%tree_lane_header = OpLabel
+%tree_lane_stride = OpPhi %uint %one %tree_entry %tree_lane_stride_next %tree_lane_continue
+%tree_lane_value = OpPhi %@ELEMENT@ %tree_value %tree_entry %tree_lane_value_next %tree_lane_continue
+%tree_lane_more = OpULessThan %bool %tree_lane_stride %tree_width
+               OpLoopMerge %tree_lane_exit %tree_lane_continue None
+               OpBranchConditional %tree_lane_more %tree_lane_body %tree_lane_exit
+%tree_lane_body = OpLabel
+%tree_lane_peer = OpGroupNonUniformShuffleXor %@ELEMENT@ %subgroup %tree_lane_value %tree_lane_stride
+%tree_lane_bit = OpBitwiseAnd %uint %tree_lane %tree_lane_stride
+%tree_lane_upper = OpINotEqual %bool %tree_lane_bit %zero
+               OpSelectionMerge %tree_lane_joined None
+               OpBranchConditional %tree_lane_upper %tree_lane_after %tree_lane_before
+%tree_lane_after = OpLabel
+%tree_lane_after_value = OpFunctionCall %@ELEMENT@ %fiat_combine %tree_lane_peer %tree_lane_value
+               OpBranch %tree_lane_joined
+%tree_lane_before = OpLabel
+%tree_lane_before_value = OpFunctionCall %@ELEMENT@ %fiat_combine %tree_lane_value %tree_lane_peer
+               OpBranch %tree_lane_joined
+%tree_lane_joined = OpLabel
+%tree_lane_value_next = OpPhi %@ELEMENT@ %tree_lane_after_value %tree_lane_after %tree_lane_before_value %tree_lane_before
+               OpBranch %tree_lane_continue
+%tree_lane_continue = OpLabel
+%tree_lane_stride_next = OpShiftLeftLogical %uint %tree_lane_stride %one
+               OpBranch %tree_lane_header
+%tree_lane_exit = OpLabel
+%tree_is_leader = OpIEqual %bool %tree_lane %zero
+               OpSelectionMerge %tree_published None
+               OpBranchConditional %tree_is_leader %tree_publish %tree_published
+%tree_publish = OpLabel
+%tree_publish_slot = OpAccessChain %shared_element_pointer %shared_values %tree_subgroup_id
+               OpStore %tree_publish_slot %tree_lane_value NonPrivatePointer
+               OpBranch %tree_published
+%tree_published = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+%tree_is_first_subgroup = OpIEqual %bool %tree_subgroup_id %zero
+               OpSelectionMerge %tree_done None
+               OpBranchConditional %tree_is_first_subgroup %tree_fold %tree_done
+  %tree_fold = OpLabel
+               OpBranch %tree_chunk_header
+%tree_chunk_header = OpLabel
+%tree_chunk_base = OpPhi %uint %zero %tree_fold %tree_chunk_base_next %tree_chunk_continue
+%tree_chunk_carry = OpPhi %@ELEMENT@ %tree_identity %tree_fold %tree_chunk_carry_next %tree_chunk_continue
+%tree_chunk_more = OpULessThan %bool %tree_chunk_base %tree_subgroup_count
+               OpLoopMerge %tree_chunk_exit %tree_chunk_continue None
+               OpBranchConditional %tree_chunk_more %tree_chunk_body %tree_chunk_exit
+%tree_chunk_body = OpLabel
+%tree_chunk_index = OpIAdd %uint %tree_chunk_base %tree_lane
+%tree_chunk_valid = OpULessThan %bool %tree_chunk_index %tree_subgroup_count
+               OpSelectionMerge %tree_chunk_loaded None
+               OpBranchConditional %tree_chunk_valid %tree_chunk_load %tree_chunk_loaded
+%tree_chunk_load = OpLabel
+%tree_chunk_slot = OpAccessChain %shared_element_pointer %shared_values %tree_chunk_index
+%tree_chunk_item = OpLoad %@ELEMENT@ %tree_chunk_slot NonPrivatePointer
+               OpBranch %tree_chunk_loaded
+%tree_chunk_loaded = OpLabel
+%tree_chunk_value = OpPhi %@ELEMENT@ %tree_chunk_item %tree_chunk_load %tree_identity %tree_chunk_body
+               OpBranch %tree_fold_header
+%tree_fold_header = OpLabel
+%tree_fold_stride = OpPhi %uint %one %tree_chunk_loaded %tree_fold_stride_next %tree_fold_continue
+%tree_fold_value = OpPhi %@ELEMENT@ %tree_chunk_value %tree_chunk_loaded %tree_fold_value_next %tree_fold_continue
+%tree_fold_more = OpULessThan %bool %tree_fold_stride %tree_width
+               OpLoopMerge %tree_fold_exit %tree_fold_continue None
+               OpBranchConditional %tree_fold_more %tree_fold_body %tree_fold_exit
+%tree_fold_body = OpLabel
+%tree_fold_peer = OpGroupNonUniformShuffleXor %@ELEMENT@ %subgroup %tree_fold_value %tree_fold_stride
+%tree_fold_bit = OpBitwiseAnd %uint %tree_lane %tree_fold_stride
+%tree_fold_upper = OpINotEqual %bool %tree_fold_bit %zero
+               OpSelectionMerge %tree_fold_joined None
+               OpBranchConditional %tree_fold_upper %tree_fold_after %tree_fold_before
+%tree_fold_after = OpLabel
+%tree_fold_after_value = OpFunctionCall %@ELEMENT@ %fiat_combine %tree_fold_peer %tree_fold_value
+               OpBranch %tree_fold_joined
+%tree_fold_before = OpLabel
+%tree_fold_before_value = OpFunctionCall %@ELEMENT@ %fiat_combine %tree_fold_value %tree_fold_peer
+               OpBranch %tree_fold_joined
+%tree_fold_joined = OpLabel
+%tree_fold_value_next = OpPhi %@ELEMENT@ %tree_fold_after_value %tree_fold_after %tree_fold_before_value %tree_fold_before
+               OpBranch %tree_fold_continue
+%tree_fold_continue = OpLabel
+%tree_fold_stride_next = OpShiftLeftLogical %uint %tree_fold_stride %one
+               OpBranch %tree_fold_header
+%tree_fold_exit = OpLabel
+%tree_has_carry = OpUGreaterThan %bool %tree_chunk_base %zero
+               OpSelectionMerge %tree_carried None
+               OpBranchConditional %tree_has_carry %tree_carry %tree_carried
+ %tree_carry = OpLabel
+%tree_carry_value = OpFunctionCall %@ELEMENT@ %fiat_combine %tree_chunk_carry %tree_fold_value
+               OpBranch %tree_carried
+%tree_carried = OpLabel
+%tree_chunk_carry_next = OpPhi %@ELEMENT@ %tree_carry_value %tree_carry %tree_fold_value %tree_fold_exit
+               OpBranch %tree_chunk_continue
+%tree_chunk_continue = OpLabel
+%tree_chunk_base_next = OpIAdd %uint %tree_chunk_base %tree_subgroup_size
+               OpBranch %tree_chunk_header
+%tree_chunk_exit = OpLabel
+               OpBranch %tree_done
+  %tree_done = OpLabel
+%tree_result = OpPhi %@ELEMENT@ %tree_chunk_carry %tree_chunk_exit %tree_identity %tree_published
+               OpReturnValue %tree_result
+               OpFunctionEnd
+       %main = OpFunction %void None %main_type
+      %entry = OpLabel
+%local_pointer = OpAccessChain %input_uint_pointer %local_id %zero
+      %local = OpLoad %uint %local_pointer
+%group_pointer = OpAccessChain %input_uint_pointer %group_id %zero
+      %group = OpLoad %uint %group_pointer
+%groups_pointer = OpAccessChain %input_uint_pointer %group_count %zero
+     %groups = OpLoad %uint %groups_pointer
+%input_member = OpAccessChain %push_element_pointer %push %zero
+      %input = OpLoad %element_pointer %input_member
+%scratch_member = OpAccessChain %push_scratch_pointer %push %two
+    %scratch = OpLoad %scratch_pointer %scratch_member
+%counter_pointer = OpAccessChain %scratch_uint_pointer %scratch %zero
+%count_member = OpAccessChain %push_uint_pointer %push %three
+      %count = OpLoad %uint %count_member
+%identity_member = OpAccessChain %push_uint_pointer %push %argument_member_index %zero
+%identity_bits = OpLoad %uint %identity_member
+   %identity = OpBitcast %@ELEMENT@ %identity_bits
+%group_offset = OpIMul %uint %group %group_size
+      %start = OpIAdd %uint %group_offset %local
+     %stride = OpIMul %uint %groups %group_size
+               OpBranch %scan_header
+%scan_header = OpLabel
+      %index = OpPhi %uint %start %entry %index_next %scan_continue
+%accumulator = OpPhi %@ELEMENT@ %identity %entry %accumulator_next %scan_continue
+  %scan_more = OpULessThan %bool %index %count
+               OpLoopMerge %scan_exit %scan_continue None
+               OpBranchConditional %scan_more %scan_body %scan_exit
+  %scan_body = OpLabel
+ %item_pointer = OpPtrAccessChain %element_pointer %input %index
+       %item = OpLoad %@ELEMENT@ %item_pointer Aligned 4
+     %mapped = OpFunctionCall %@ELEMENT@ %fiat_operation %item
+%accumulator_next = OpFunctionCall %@ELEMENT@ %fiat_combine %accumulator %mapped
+               OpBranch %scan_continue
+%scan_continue = OpLabel
+ %index_next = OpIAdd %uint %index %stride
+               OpBranch %scan_header
+  %scan_exit = OpLabel
+%group_value = OpFunctionCall %@ELEMENT@ %tree %accumulator
+%main_subgroup_size = OpLoad %uint %subgroup_size
+%main_subgroup_id = OpLoad %uint %subgroup_id
+  %main_lane = OpLoad %uint %subgroup_lane
+%main_rank_base = OpIMul %uint %main_subgroup_id %main_subgroup_size
+  %main_rank = OpIAdd %uint %main_rank_base %main_lane
+   %is_first = OpIEqual %bool %main_rank %zero
+               OpSelectionMerge %publish_done None
+               OpBranchConditional %is_first %publish %publish_done
+    %publish = OpLabel
+%partial_slot = OpAccessChain %scratch_element_pointer %scratch %two %group
+               OpStore %partial_slot %group_value Aligned|NonPrivatePointer|MakePointerAvailable 4 %device
+     %ticket = OpAtomicIAdd %uint %counter_pointer %device %semantics_device %one
+ %last_ticket = OpISub %uint %groups %one
+%ticket_last = OpIEqual %bool %ticket %last_ticket
+%flag_value = OpSelect %uint %ticket_last %one %zero
+               OpStore %shared_flag %flag_value NonPrivatePointer
+               OpBranch %publish_done
+%publish_done = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_handoff
+       %flag = OpLoad %uint %shared_flag NonPrivatePointer
+    %is_last = OpINotEqual %bool %flag %zero
+               OpSelectionMerge %finish_done None
+               OpBranchConditional %is_last %finish %finish_done
+     %finish = OpLabel
+               OpBranch %gather_header
+%gather_header = OpLabel
+%gather_index = OpPhi %uint %local %finish %gather_next %gather_continue
+%gather_accumulator = OpPhi %@ELEMENT@ %identity %finish %gather_accumulator_next %gather_continue
+%gather_more = OpULessThan %bool %gather_index %groups
+               OpLoopMerge %gather_exit %gather_continue None
+               OpBranchConditional %gather_more %gather_body %gather_exit
+%gather_body = OpLabel
+%gather_slot = OpAccessChain %scratch_element_pointer %scratch %two %gather_index
+%gather_item = OpLoad %@ELEMENT@ %gather_slot Aligned|NonPrivatePointer|MakePointerVisible 4 %device
+%gather_accumulator_next = OpFunctionCall %@ELEMENT@ %fiat_combine %gather_accumulator %gather_item
+               OpBranch %gather_continue
+%gather_continue = OpLabel
+%gather_next = OpIAdd %uint %gather_index %group_size
+               OpBranch %gather_header
+%gather_exit = OpLabel
+      %total = OpFunctionCall %@ELEMENT@ %tree %gather_accumulator
+               OpSelectionMerge %write_done None
+               OpBranchConditional %is_first %write %write_done
+      %write = OpLabel
+%final = OpFunctionCall %@ELEMENT@ %fiat_epilogue %total
+%result_member = OpAccessChain %push_element_pointer %push %one
+%result_pointer = OpLoad %element_pointer %result_member
+               OpStore %result_pointer %final Aligned|NonPrivatePointer 4
+               OpAtomicStore %counter_pointer %device %semantics_release %zero
+               OpBranch %write_done
+ %write_done = OpLabel
+               OpBranch %finish_done
+%finish_done = OpLabel
+               OpReturn
+               OpFunctionEnd
