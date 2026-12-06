@@ -181,7 +181,7 @@ inline constexpr auto tile_histogram_uint_words =
 #embed "tile_histogram_uint.spv"
   }));
 
-inline constexpr auto tile_subgroup_histogram_uint_words =
+inline constexpr auto tile_histogram_subgroup_uint_words =
   assemble_words(std::to_array<unsigned char>({
 #embed "tile_histogram_subgroup_uint.spv"
   }));
