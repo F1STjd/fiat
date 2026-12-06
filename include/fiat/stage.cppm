@@ -35,10 +35,52 @@ struct port
   static constexpr std::uint32_t size {Size};
 };
 
+export enum class collective_method : std::uint8_t
+{
+  workgroup,
+  subgroup,
+};
+
+export struct device_chosen_t
+{
+  explicit device_chosen_t() = default;
+};
+
+export inline constexpr device_chosen_t device_chosen {};
+
+export template<collective_method Method>
+struct forced_path_t
+{
+  static constexpr collective_method method {Method};
+};
+
+export template<collective_method Method>
+inline constexpr forced_path_t<Method> forced_path {};
+
+template<class Path>
+inline constexpr bool is_collective_path {false};
+
+template<>
+inline constexpr bool is_collective_path<device_chosen_t> {true};
+
+template<collective_method Method>
+inline constexpr bool is_collective_path<forced_path_t<Method>> {true};
+
+export template<class Path>
+concept collective_path = is_collective_path<Path>;
+
+export template<collective_path Path>
+inline constexpr std::optional<collective_method> collective_of {};
+
+template<collective_method Method>
+inline constexpr std::optional<collective_method>
+  collective_of<forced_path_t<Method>> {Method};
+
 export struct stage_schedule
 {
-  std::uint32_t group_size {};
-  std::uint32_t items_per_invocation {1U};
+  std::uint32_t                    group_size {};
+  std::uint32_t                    items_per_invocation {1U};
+  std::optional<collective_method> collective {};
 };
 
 export enum class skeleton_kind : std::uint8_t
@@ -54,6 +96,17 @@ export enum class skeleton_kind : std::uint8_t
   scatter,
   predicate,
 };
+
+export constexpr
+auto
+supports_subgroup_collective(skeleton_kind skeleton) noexcept -> bool
+{
+  return skeleton == skeleton_kind::reduce ||
+         skeleton == skeleton_kind::inclusive_scan ||
+         skeleton == skeleton_kind::exclusive_scan ||
+         skeleton == skeleton_kind::histogram ||
+         skeleton == skeleton_kind::tile_histogram;
+}
 
 export enum class splice_point : std::uint8_t
 {
@@ -311,11 +364,53 @@ element_words(
   }
 }
 
-template<skeleton_kind Skeleton, scalar Element>
+template<
+  skeleton_kind     Skeleton,
+  scalar            Element,
+  collective_method Method = collective_method::workgroup
+>
 consteval
 auto
 skeleton_words() -> std::span<const std::uint32_t>
 {
+  if constexpr (Method == collective_method::subgroup)
+  {
+    if constexpr (Skeleton == skeleton_kind::reduce)
+    {
+      return element_words<Element>(
+        reduce_subgroup_float_words,
+        reduce_subgroup_int_words,
+        reduce_subgroup_uint_words);
+    }
+    else if constexpr (Skeleton == skeleton_kind::inclusive_scan)
+    {
+      return element_words<Element>(
+        scan_subgroup_inclusive_float_words,
+        scan_subgroup_inclusive_int_words,
+        scan_subgroup_inclusive_uint_words);
+    }
+    else if constexpr (Skeleton == skeleton_kind::exclusive_scan)
+    {
+      return element_words<Element>(
+        scan_subgroup_exclusive_float_words,
+        scan_subgroup_exclusive_int_words,
+        scan_subgroup_exclusive_uint_words);
+    }
+    else
+    {
+      static_assert(
+        std::same_as<Element, std::uint32_t>,
+        "fiat histogram skeletons take std::uint32_t elements");
+      if constexpr (Skeleton == skeleton_kind::histogram)
+      {
+        return histogram_subgroup_uint_words;
+      }
+      else
+      {
+        return tile_histogram_subgroup_uint_words;
+      }
+    }
+  }
   if constexpr (Skeleton == skeleton_kind::transform)
   {
     return element_words<Element>(
@@ -460,7 +555,12 @@ template<class Stage>
 using splice_positions =
   std::make_index_sequence<std::tuple_size_v<typename Stage::splices>>;
 
-template<scalar Element, class Stage, std::size_t... Positions>
+template<
+  scalar Element,
+  class Stage,
+  collective_method Method,
+  std::size_t... Positions
+>
 constexpr
 auto
 stage_module(std::index_sequence<Positions...>) -> std::vector<std::uint32_t>
@@ -482,19 +582,34 @@ stage_module(std::index_sequence<Positions...>) -> std::vector<std::uint32_t>
       .instructions = traced[ Positions ],
     }...,
   };
-  return splice<Element>(skeleton_words<Stage::skeleton, Element>(), traces);
+  return splice<Element>(
+    skeleton_words<Stage::skeleton, Element, Method>(), traces);
 }
 
-export template<scalar Element, archetype_stage<Element> Stage>
+export template<
+  scalar                   Element,
+  archetype_stage<Element> Stage,
+  collective_method        Method =
+    Stage::schedule.collective.value_or(collective_method::workgroup)
+>
 inline constexpr std::size_t stage_word_count =
-  stage_module<Element, Stage>(splice_positions<Stage> {}).size();
+  stage_module<Element, Stage, Method>(splice_positions<Stage> {}).size();
 
 export
-template<scalar Element, archetype_stage<Element> Stage>
+template<
+  scalar                   Element,
+  archetype_stage<Element> Stage,
+  collective_method        Method = Stage::schedule.collective.value_or(
+    collective_method::workgroup)
+>
 consteval auto
 compile(const Stage&)
-  -> std::array<std::uint32_t, stage_word_count<Element, Stage>>
+  -> std::array<std::uint32_t, stage_word_count<Element, Stage, Method>>
 {
+  static_assert(
+    Method == collective_method::workgroup ||
+      supports_subgroup_collective(Stage::skeleton),
+    "this fiat stage has no subgroup collective variant");
   static_assert(
     Stage::schedule.group_size == 0U ||
       std::has_single_bit(Stage::schedule.group_size),
@@ -517,8 +632,8 @@ compile(const Stage&)
     dispatch_push_of<Stage, Element>.size() <= skeleton_push_bytes,
     "fiat stage ports and arguments must fit the 128-byte skeleton push block");
   const std::vector<std::uint32_t> words =
-    stage_module<Element, Stage>(splice_positions<Stage> {});
-  std::array<std::uint32_t, stage_word_count<Element, Stage>> result {};
+    stage_module<Element, Stage, Method>(splice_positions<Stage> {});
+  std::array<std::uint32_t, stage_word_count<Element, Stage, Method>> result {};
   std::ranges::copy(words, result.begin());
   return result;
 }

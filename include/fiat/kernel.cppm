@@ -92,13 +92,14 @@ export template<
   class Operation,
   class Combine,
   class Identity,
-  class Epilogue = identity
+  class Epilogue       = identity,
+  collective_path Path = device_chosen_t
 >
 struct reduce_stage
 {
   static constexpr stage_class    kind {stage_class::sink};
   static constexpr skeleton_kind  skeleton {skeleton_kind::reduce};
-  static constexpr stage_schedule schedule {};
+  static constexpr stage_schedule schedule {.collective = collective_of<Path>};
   static constexpr std::array     dispatches {
     dispatch_rule {
       .entry          = reduce_entry,
@@ -135,7 +136,8 @@ export template<
   class Combine,
   class Identity,
   scan_mode Mode,
-  class Epilogue = identity
+  class Epilogue       = identity,
+  collective_path Path = device_chosen_t
 >
 struct scan_stage
 {
@@ -145,7 +147,7 @@ struct scan_stage
       ? skeleton_kind::inclusive_scan
       : skeleton_kind::exclusive_scan,
   };
-  static constexpr stage_schedule schedule {};
+  static constexpr stage_schedule schedule {.collective = collective_of<Path>};
   static constexpr std::array     dispatches {
     dispatch_rule {
       .entry          = scan_upsweep_entry,
@@ -275,7 +277,12 @@ export enum class histogram_mode : std::uint8_t
 
 inline constexpr std::uint32_t privatized_bucket_limit {4'096U};
 
-export template<std::uint32_t Buckets, histogram_mode Mode, class Key>
+export template<
+  std::uint32_t  Buckets,
+  histogram_mode Mode,
+  class Key,
+  collective_path Path = device_chosen_t
+>
 struct histogram_stage
 {
   static_assert(Buckets >= 1U, "fiat::histogram needs at least one bucket");
@@ -286,7 +293,7 @@ struct histogram_stage
 
   static constexpr stage_class    kind {stage_class::sink};
   static constexpr skeleton_kind  skeleton {skeleton_kind::histogram};
-  static constexpr stage_schedule schedule {};
+  static constexpr stage_schedule schedule {.collective = collective_of<Path>};
   static constexpr std::array     dispatches {
     dispatch_rule {
       .entry =
@@ -360,7 +367,11 @@ static_assert(
   !archetype_stage<histogram_stage<16U, histogram_mode::global, identity>, float>,
   "fiat histogram stages take std::uint32_t elements");
 
-export template<std::uint32_t Buckets, class Key>
+export template<
+  std::uint32_t Buckets,
+  class Key,
+  collective_path Path = device_chosen_t
+>
 struct tile_histogram_stage
 {
   static_assert(
@@ -368,7 +379,7 @@ struct tile_histogram_stage
 
   static constexpr stage_class    kind {stage_class::sink};
   static constexpr skeleton_kind  skeleton {skeleton_kind::tile_histogram};
-  static constexpr stage_schedule schedule {};
+  static constexpr stage_schedule schedule {.collective = collective_of<Path>};
   static constexpr std::array     dispatches {
     dispatch_rule {.entry = tile_histogram_entry},
   };
@@ -790,12 +801,12 @@ reduce(Combine, Identity identity) -> reduce_stage<chain<>, Combine, Identity>
 }
 
 export
-template<class... Left, class Combine, class Identity>
+template<class... Left, class Combine, class Identity, class Path>
 constexpr auto
 operator |(
-  transform_stage<chain<Left...>>          left,
-  reduce_stage<chain<>, Combine, Identity> right)
-  -> reduce_stage<chain<Left...>, Combine, Identity>
+  transform_stage<chain<Left...>>                          left,
+  reduce_stage<chain<>, Combine, Identity, identity, Path> right)
+  -> reduce_stage<chain<Left...>, Combine, Identity, identity, Path>
 { return {.arguments = std::tuple_cat(right.arguments, left.arguments)}; }
 
 template<class Epilogue, class... Next>
@@ -819,17 +830,19 @@ template<
   class Combine,
   class Identity,
   class Epilogue,
+  class Path,
   class... Next
 >
 constexpr auto
 operator |(
-  reduce_stage<Operation, Combine, Identity, Epilogue> left,
-  transform_stage<chain<Next...>>                      right)
+  reduce_stage<Operation, Combine, Identity, Epilogue, Path> left,
+  transform_stage<chain<Next...>>                            right)
   -> reduce_stage<
     Operation,
     Combine,
     Identity,
-    typename extended_epilogue<Epilogue, Next...>::type
+    typename extended_epilogue<Epilogue, Next...>::type,
+    Path
   >
 { return {.arguments = std::tuple_cat(left.arguments, right.arguments)}; }
 
@@ -887,12 +900,12 @@ exclusive_scan(Combine, Identity identity)
 }
 
 export
-template<class... Left, class Combine, class Identity, scan_mode Mode>
+template<class... Left, class Combine, class Identity, scan_mode Mode, class Path>
 constexpr auto
 operator |(
-  transform_stage<chain<Left...>>              left,
-  scan_stage<chain<>, Combine, Identity, Mode> right)
-  -> scan_stage<chain<Left...>, Combine, Identity, Mode>
+  transform_stage<chain<Left...>>                              left,
+  scan_stage<chain<>, Combine, Identity, Mode, identity, Path> right)
+  -> scan_stage<chain<Left...>, Combine, Identity, Mode, identity, Path>
 { return {.arguments = std::tuple_cat(right.arguments, left.arguments)}; }
 
 export
@@ -902,20 +915,73 @@ template<
   class Identity,
   scan_mode Mode,
   class Epilogue,
+  class Path,
   class... Next
 >
 constexpr auto
 operator |(
-  scan_stage<Operation, Combine, Identity, Mode, Epilogue> left,
-  transform_stage<chain<Next...>>                          right)
+  scan_stage<Operation, Combine, Identity, Mode, Epilogue, Path> left,
+  transform_stage<chain<Next...>>                                right)
   -> scan_stage<
     Operation,
     Combine,
     Identity,
     Mode,
-    typename extended_epilogue<Epilogue, Next...>::type
+    typename extended_epilogue<Epilogue, Next...>::type,
+    Path
   >
 { return {.arguments = std::tuple_cat(left.arguments, right.arguments)}; }
+
+export
+template<
+  class Operation,
+  class Combine,
+  class Identity,
+  class Epilogue,
+  class Existing,
+  collective_path Path
+>
+constexpr auto
+operator |(
+  reduce_stage<Operation, Combine, Identity, Epilogue, Existing> stage, Path)
+  -> reduce_stage<Operation, Combine, Identity, Epilogue, Path>
+{ return {.arguments = std::move(stage.arguments)}; }
+
+export
+template<
+  class Operation,
+  class Combine,
+  class Identity,
+  scan_mode Mode,
+  class Epilogue,
+  class Existing,
+  collective_path Path
+>
+constexpr auto
+operator |(
+  scan_stage<Operation, Combine, Identity, Mode, Epilogue, Existing> stage,
+  Path) -> scan_stage<Operation, Combine, Identity, Mode, Epilogue, Path>
+{ return {.arguments = std::move(stage.arguments)}; }
+
+export
+template<
+  std::uint32_t  Buckets,
+  histogram_mode Mode,
+  class Key,
+  class Existing,
+  collective_path Path
+>
+constexpr auto
+operator |(histogram_stage<Buckets, Mode, Key, Existing> stage, Path)
+  -> histogram_stage<Buckets, Mode, Key, Path>
+{ return {.arguments = std::move(stage.arguments)}; }
+
+export
+template<std::uint32_t Buckets, class Key, class Existing, collective_path Path>
+constexpr auto
+operator |(tile_histogram_stage<Buckets, Key, Existing> stage, Path)
+  -> tile_histogram_stage<Buckets, Key, Path>
+{ return {.arguments = std::move(stage.arguments)}; }
 
 static_assert(
     skeleton_push_of<scan_stage<chain<>, plus, float, scan_mode::inclusive>, float>
