@@ -1,0 +1,247 @@
+; fiat subgroup histogram template (CA4). uint keys and uint counts only. @RECONVERGENCE_EXTENSION@ /
+; @RECONVERGENCE_MODE@ = SPV_KHR_subgroup_uniform_control_flow / SubgroupUniformControlFlowKHR or
+; SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR (CMake configure_file). Same entry points,
+; push block, splice import and table handling as histogram.spvasm.in; only the atomic adds change.
+; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
+; The splicer replaces the Import declaration of %fiat_key (uint -> uint) with the
+; traced definition, and removes OpCapability Linkage plus the LinkageAttributes decorations.
+; Two entry points share the module: fiat_histogram (privatized: a Workgroup table zeroed by
+; its OpConstantNull initializer, which needs shaderZeroInitializeWorkgroupMemory (core in
+; Vulkan 1.3), Workgroup-scope atomic add, barrier, Device-scope merge) and fiat_histogram_global
+; (Device-scope atomic add straight into counts). Group size is SpecId 0; bucket count
+; is SpecId 1. Out-of-range keys (key >= buckets) are skipped.
+; Device needs subgroup operations BASIC | BALLOT in compute. No group-size contract: partial
+; subgroups and any lane mapping are fine (ballots see only active lanes).
+; Ballot pre-aggregation (CA4 item 4): every invocation of the workgroup computes valid = (index <
+; count && key < buckets); the subgroup builds, for each lane, the mask of valid lanes with an equal
+; bucket from 1 + bucket_bits ballots (bucket_bits = FindUMsb(buckets - 1) + 1, so 8 for 256
+; buckets); the lowest lane of each mask adds the mask's popcount with one atomic. Lanes with equal
+; keys cost one atomic instead of one each (the single-value histogram row); distinct keys cost the
+; same atomics as before plus the ballots. The ballots run in workgroup-uniform control flow after the
+; load selection has merged.
+; Invariant (one reader per element): an invocation reads input[i] only to add one
+; to counts[key]; counts lives in a different buffer.
+; Push block (fiat stage protocol): input @0, counts @8, count @16, first @20, argument
+; words @24; the key arguments start at word 0.
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability VulkanMemoryModel
+               OpCapability VulkanMemoryModelDeviceScope
+               OpCapability Int64
+               OpCapability GroupNonUniform
+               OpCapability GroupNonUniformBallot
+               OpCapability Linkage
+               OpExtension "@RECONVERGENCE_EXTENSION@"
+       %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %privatized "fiat_histogram" %global_id %local_id %subgroup_lane %push %shared_counts
+               OpEntryPoint GLCompute %global "fiat_histogram_global" %global_id %subgroup_lane %push
+               OpExecutionModeId %privatized LocalSizeId %group_size %one %one
+               OpExecutionModeId %global LocalSizeId %group_size %one %one
+               OpExecutionMode %privatized @RECONVERGENCE_MODE@
+               OpExecutionMode %global @RECONVERGENCE_MODE@
+               OpDecorate %fiat_key LinkageAttributes "fiat_key" Import
+               OpDecorate %global_id BuiltIn GlobalInvocationId
+               OpDecorate %local_id BuiltIn LocalInvocationId
+               OpDecorate %subgroup_lane BuiltIn SubgroupLocalInvocationId
+               OpDecorate %group_size SpecId 0
+               OpDecorate %buckets SpecId 1
+               OpDecorate %element_pointer ArrayStride 4
+               OpDecorate %argument_array ArrayStride 4
+               OpDecorate %push_type Block
+               OpMemberDecorate %push_type 0 Offset 0
+               OpMemberDecorate %push_type 1 Offset 8
+               OpMemberDecorate %push_type 2 Offset 16
+               OpMemberDecorate %push_type 3 Offset 20
+               OpMemberDecorate %push_type 4 Offset 24
+       %void = OpTypeVoid
+       %bool = OpTypeBool
+       %uint = OpTypeInt 32 0
+      %ulong = OpTypeInt 64 0
+%argument_count = OpConstant %uint 26
+%argument_array = OpTypeArray %uint %argument_count
+     %uint_3 = OpTypeVector %uint 3
+     %uint_4 = OpTypeVector %uint 4
+%element_pointer = OpTypePointer PhysicalStorageBuffer %uint
+  %push_type = OpTypeStruct %element_pointer %element_pointer %uint %uint %argument_array
+%push_pointer = OpTypePointer PushConstant %push_type
+%push_element_pointer = OpTypePointer PushConstant %element_pointer
+%push_uint_pointer = OpTypePointer PushConstant %uint
+%input_uint_3_pointer = OpTypePointer Input %uint_3
+%input_uint_pointer = OpTypePointer Input %uint
+%main_type = OpTypeFunction %void
+   %key_type = OpTypeFunction %uint %uint
+       %zero = OpConstant %uint 0
+        %one = OpConstant %uint 1
+        %two = OpConstant %uint 2
+      %three = OpConstant %uint 3
+     %device = OpConstant %uint 1
+  %workgroup = OpConstant %uint 2
+   %subgroup = OpConstant %uint 3
+; 24840 = AcquireRelease | WorkgroupMemory | MakeAvailable | MakeVisible
+; 72 = AcquireRelease | UniformMemory
+%semantics_workgroup = OpConstant %uint 24840
+%semantics_device = OpConstant %uint 72
+ %group_size = OpSpecConstant %uint 256
+    %buckets = OpSpecConstant %uint 256
+%buckets_less_one = OpSpecConstantOp %uint ISub %buckets %one
+%shared_array = OpTypeArray %uint %buckets
+%shared_array_pointer = OpTypePointer Workgroup %shared_array
+%shared_uint_pointer = OpTypePointer Workgroup %uint
+%zero_counts = OpConstantNull %shared_array
+  %global_id = OpVariable %input_uint_3_pointer Input
+   %local_id = OpVariable %input_uint_3_pointer Input
+%subgroup_lane = OpVariable %input_uint_pointer Input
+       %push = OpVariable %push_pointer PushConstant
+%shared_counts = OpVariable %shared_array_pointer Workgroup %zero_counts
+    %fiat_key = OpFunction %uint None %key_type
+%key_parameter = OpFunctionParameter %uint
+               OpFunctionEnd
+%privatized = OpFunction %void None %main_type
+%privatized_entry = OpLabel
+%local_vector = OpLoad %uint_3 %local_id
+      %local = OpCompositeExtract %uint %local_vector 0
+%invocation_vector = OpLoad %uint_3 %global_id
+%invocation = OpCompositeExtract %uint %invocation_vector 0
+%first_member = OpAccessChain %push_uint_pointer %push %three
+      %first = OpLoad %uint %first_member
+%count_member = OpAccessChain %push_uint_pointer %push %two
+      %count = OpLoad %uint %count_member
+%input_member = OpAccessChain %push_element_pointer %push %zero
+      %input = OpLoad %element_pointer %input_member
+%counts_member = OpAccessChain %push_element_pointer %push %one
+     %counts = OpLoad %element_pointer %counts_member
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+      %index = OpIAdd %uint %first %invocation
+%bucket_msb = OpExtInst %uint %glsl FindUMsb %buckets_less_one
+%bucket_bits = OpIAdd %uint %bucket_msb %one
+%within_count = OpULessThan %bool %index %count
+               OpBranch %count_entry
+%count_entry = OpLabel
+               OpSelectionMerge %after_count None
+               OpBranchConditional %within_count %count_body %after_count
+ %count_body = OpLabel
+ %source_pointer = OpPtrAccessChain %element_pointer %input %index
+     %source = OpLoad %uint %source_pointer Aligned 4
+     %bucket = OpFunctionCall %uint %fiat_key %source
+               OpBranch %after_count
+%after_count = OpLabel
+%bucket_or_sentinel = OpPhi %uint %bucket %count_body %buckets %count_entry
+%valid = OpULessThan %bool %bucket_or_sentinel %buckets
+%lane = OpLoad %uint %subgroup_lane
+%valid_lanes = OpGroupNonUniformBallot %uint_4 %subgroup %valid
+               OpBranch %match_header
+%match_header = OpLabel
+%match_bit = OpPhi %uint %zero %after_count %match_bit_next %match_continue
+%match = OpPhi %uint_4 %valid_lanes %after_count %match_next %match_continue
+%match_more = OpULessThan %bool %match_bit %bucket_bits
+               OpLoopMerge %match_done %match_continue None
+               OpBranchConditional %match_more %match_body %match_done
+%match_body = OpLabel
+%shifted = OpShiftRightLogical %uint %bucket_or_sentinel %match_bit
+%bit_value = OpBitwiseAnd %uint %shifted %one
+%bit_set = OpINotEqual %bool %bit_value %zero
+%bit_lanes = OpGroupNonUniformBallot %uint_4 %subgroup %bit_set
+%clear_lanes = OpNot %uint_4 %bit_lanes
+%same_lanes = OpSelect %uint_4 %bit_set %bit_lanes %clear_lanes
+%match_next = OpBitwiseAnd %uint_4 %match %same_lanes
+               OpBranch %match_continue
+%match_continue = OpLabel
+%match_bit_next = OpIAdd %uint %match_bit %one
+               OpBranch %match_header
+%match_done = OpLabel
+%leader = OpGroupNonUniformBallotFindLSB %uint %subgroup %match
+%is_leader_lane = OpIEqual %bool %lane %leader
+%is_leader = OpLogicalAnd %bool %valid %is_leader_lane
+               OpSelectionMerge %after_atomic None
+               OpBranchConditional %is_leader %atomic_body %after_atomic
+%atomic_body = OpLabel
+%tally = OpGroupNonUniformBallotBitCount %uint %subgroup Reduce %match
+%shared_slot = OpAccessChain %shared_uint_pointer %shared_counts %bucket_or_sentinel
+    %ignored = OpAtomicIAdd %uint %shared_slot %workgroup %semantics_workgroup %tally
+               OpBranch %after_atomic
+%after_atomic = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+               OpBranch %merge_header
+%merge_header = OpLabel
+ %merge_slot = OpPhi %uint %local %after_atomic %merge_next %merge_continue
+ %merge_more = OpULessThan %bool %merge_slot %buckets
+               OpLoopMerge %merge_done %merge_continue None
+               OpBranchConditional %merge_more %merge_body %merge_done
+ %merge_body = OpLabel
+%shared_value_pointer = OpAccessChain %shared_uint_pointer %shared_counts %merge_slot
+%shared_value = OpLoad %uint %shared_value_pointer NonPrivatePointer
+%counts_slot = OpPtrAccessChain %element_pointer %counts %merge_slot
+     %merged = OpAtomicIAdd %uint %counts_slot %device %semantics_device %shared_value
+ %merge_next = OpIAdd %uint %merge_slot %group_size
+               OpBranch %merge_continue
+%merge_continue = OpLabel
+               OpBranch %merge_header
+ %merge_done = OpLabel
+               OpReturn
+               OpFunctionEnd
+     %global = OpFunction %void None %main_type
+%global_entry = OpLabel
+%global_invocation_vector = OpLoad %uint_3 %global_id
+%global_invocation = OpCompositeExtract %uint %global_invocation_vector 0
+%global_first_member = OpAccessChain %push_uint_pointer %push %three
+%global_first = OpLoad %uint %global_first_member
+%global_index = OpIAdd %uint %global_first %global_invocation
+%global_count_member = OpAccessChain %push_uint_pointer %push %two
+%global_count = OpLoad %uint %global_count_member
+%global_bucket_msb = OpExtInst %uint %glsl FindUMsb %buckets_less_one
+%global_bucket_bits = OpIAdd %uint %global_bucket_msb %one
+%global_within_count = OpULessThan %bool %global_index %global_count
+               OpBranch %global_count_entry
+%global_count_entry = OpLabel
+               OpSelectionMerge %global_after_count None
+               OpBranchConditional %global_within_count %global_count_body %global_after_count
+%global_count_body = OpLabel
+%global_input_member = OpAccessChain %push_element_pointer %push %zero
+%global_input = OpLoad %element_pointer %global_input_member
+%global_source_pointer = OpPtrAccessChain %element_pointer %global_input %global_index
+%global_source = OpLoad %uint %global_source_pointer Aligned 4
+%global_bucket = OpFunctionCall %uint %fiat_key %global_source
+               OpBranch %global_after_count
+%global_after_count = OpLabel
+%global_bucket_or_sentinel = OpPhi %uint %global_bucket %global_count_body %buckets %global_count_entry
+%global_valid = OpULessThan %bool %global_bucket_or_sentinel %buckets
+%global_lane = OpLoad %uint %subgroup_lane
+%global_valid_lanes = OpGroupNonUniformBallot %uint_4 %subgroup %global_valid
+               OpBranch %global_match_header
+%global_match_header = OpLabel
+%global_match_bit = OpPhi %uint %zero %global_after_count %global_match_bit_next %global_match_continue
+%global_match = OpPhi %uint_4 %global_valid_lanes %global_after_count %global_match_next %global_match_continue
+%global_match_more = OpULessThan %bool %global_match_bit %global_bucket_bits
+               OpLoopMerge %global_match_done %global_match_continue None
+               OpBranchConditional %global_match_more %global_match_body %global_match_done
+%global_match_body = OpLabel
+%global_shifted = OpShiftRightLogical %uint %global_bucket_or_sentinel %global_match_bit
+%global_bit_value = OpBitwiseAnd %uint %global_shifted %one
+%global_bit_set = OpINotEqual %bool %global_bit_value %zero
+%global_bit_lanes = OpGroupNonUniformBallot %uint_4 %subgroup %global_bit_set
+%global_clear_lanes = OpNot %uint_4 %global_bit_lanes
+%global_same_lanes = OpSelect %uint_4 %global_bit_set %global_bit_lanes %global_clear_lanes
+%global_match_next = OpBitwiseAnd %uint_4 %global_match %global_same_lanes
+               OpBranch %global_match_continue
+%global_match_continue = OpLabel
+%global_match_bit_next = OpIAdd %uint %global_match_bit %one
+               OpBranch %global_match_header
+%global_match_done = OpLabel
+%global_leader = OpGroupNonUniformBallotFindLSB %uint %subgroup %global_match
+%global_is_leader_lane = OpIEqual %bool %global_lane %global_leader
+%global_is_leader = OpLogicalAnd %bool %global_valid %global_is_leader_lane
+               OpSelectionMerge %global_after_atomic None
+               OpBranchConditional %global_is_leader %global_atomic_body %global_after_atomic
+%global_atomic_body = OpLabel
+%global_tally = OpGroupNonUniformBallotBitCount %uint %subgroup Reduce %global_match
+%global_counts_member = OpAccessChain %push_element_pointer %push %one
+%global_counts = OpLoad %element_pointer %global_counts_member
+%global_counts_slot = OpPtrAccessChain %element_pointer %global_counts %global_bucket_or_sentinel
+%global_added = OpAtomicIAdd %uint %global_counts_slot %device %semantics_device %global_tally
+               OpBranch %global_after_atomic
+%global_after_atomic = OpLabel
+               OpBranch %global_done
+%global_done = OpLabel
+               OpReturn
+               OpFunctionEnd

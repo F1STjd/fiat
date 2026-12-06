@@ -1,0 +1,201 @@
+; fiat subgroup tile-histogram template (CA4). uint keys, uint per-workgroup counts.
+; @RECONVERGENCE_EXTENSION@ / @RECONVERGENCE_MODE@ = SPV_KHR_subgroup_uniform_control_flow /
+; SubgroupUniformControlFlowKHR or SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR (CMake
+; configure_file). Same entry point, push block, splice import, zeroing and digit-major write as
+; tile_histogram.spvasm.in; only the Workgroup atomic add changes.
+; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
+; The splicer replaces the Import declaration of %fiat_key (uint -> uint) with the
+; traced definition, and removes OpCapability Linkage plus the LinkageAttributes decorations.
+; One entry point: fiat_tile_histogram. Zero a Workgroup table, Workgroup-scope
+; atomic add, barrier, then a non-atomic write of shared[digit] into
+; histogram[digit * tiles + tile] (digit-major; one writer per slot). Group size is
+; SpecId 0; bucket count is SpecId 1. tiles = ceil(count / group_size).
+; tile = first / group_size + WorkgroupId.x. Out-of-range keys (key >= buckets) are skipped.
+; Device needs subgroup operations BASIC | BALLOT in compute. No group-size contract: partial
+; subgroups and any lane mapping are fine (ballots see only active lanes).
+; Ballot pre-aggregation (CA4 item 4): every invocation of the workgroup computes valid = (index <
+; count && key < buckets); the subgroup builds, for each lane, the mask of valid lanes with an equal
+; bucket from 1 + bucket_bits ballots (bucket_bits = FindUMsb(buckets - 1) + 1, so 8 for 256
+; buckets); the lowest lane of each mask adds the mask's popcount with one atomic. Lanes with equal
+; keys cost one atomic instead of one each (the single-value histogram row); distinct keys cost the
+; same atomics as before plus the ballots. The ballots run in workgroup-uniform control flow after the
+; load selection has merged.
+; Invariant (one reader per element): an invocation reads input[i] only to add one
+; to its workgroup's private table; histogram lives in a different buffer.
+; Push block (fiat stage protocol): input @0, histogram @8, count @16, first @20,
+; argument words @24; the key arguments start at word 0.
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability VulkanMemoryModel
+               OpCapability VulkanMemoryModelDeviceScope
+               OpCapability Int64
+               OpCapability GroupNonUniform
+               OpCapability GroupNonUniformBallot
+               OpCapability Linkage
+               OpExtension "@RECONVERGENCE_EXTENSION@"
+       %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %main "fiat_tile_histogram" %global_id %local_id %group_id %subgroup_lane %push %shared_counts
+               OpExecutionModeId %main LocalSizeId %group_size %one %one
+               OpExecutionMode %main @RECONVERGENCE_MODE@
+               OpDecorate %fiat_key LinkageAttributes "fiat_key" Import
+               OpDecorate %global_id BuiltIn GlobalInvocationId
+               OpDecorate %local_id BuiltIn LocalInvocationId
+               OpDecorate %group_id BuiltIn WorkgroupId
+               OpDecorate %subgroup_lane BuiltIn SubgroupLocalInvocationId
+               OpDecorate %group_size SpecId 0
+               OpDecorate %buckets SpecId 1
+               OpDecorate %element_pointer ArrayStride 4
+               OpDecorate %argument_array ArrayStride 4
+               OpDecorate %push_type Block
+               OpMemberDecorate %push_type 0 Offset 0
+               OpMemberDecorate %push_type 1 Offset 8
+               OpMemberDecorate %push_type 2 Offset 16
+               OpMemberDecorate %push_type 3 Offset 20
+               OpMemberDecorate %push_type 4 Offset 24
+       %void = OpTypeVoid
+       %bool = OpTypeBool
+       %uint = OpTypeInt 32 0
+      %ulong = OpTypeInt 64 0
+%argument_count = OpConstant %uint 26
+%argument_array = OpTypeArray %uint %argument_count
+     %uint_3 = OpTypeVector %uint 3
+     %uint_4 = OpTypeVector %uint 4
+%element_pointer = OpTypePointer PhysicalStorageBuffer %uint
+  %push_type = OpTypeStruct %element_pointer %element_pointer %uint %uint %argument_array
+%push_pointer = OpTypePointer PushConstant %push_type
+%push_element_pointer = OpTypePointer PushConstant %element_pointer
+%push_uint_pointer = OpTypePointer PushConstant %uint
+%input_uint_3_pointer = OpTypePointer Input %uint_3
+%input_uint_pointer = OpTypePointer Input %uint
+%main_type = OpTypeFunction %void
+   %key_type = OpTypeFunction %uint %uint
+       %zero = OpConstant %uint 0
+        %one = OpConstant %uint 1
+        %two = OpConstant %uint 2
+      %three = OpConstant %uint 3
+  %workgroup = OpConstant %uint 2
+   %subgroup = OpConstant %uint 3
+; 24840 = AcquireRelease | WorkgroupMemory | MakeAvailable | MakeVisible
+%semantics_workgroup = OpConstant %uint 24840
+ %group_size = OpSpecConstant %uint 256
+    %buckets = OpSpecConstant %uint 256
+%buckets_less_one = OpSpecConstantOp %uint ISub %buckets %one
+%shared_array = OpTypeArray %uint %buckets
+%shared_array_pointer = OpTypePointer Workgroup %shared_array
+%shared_uint_pointer = OpTypePointer Workgroup %uint
+  %global_id = OpVariable %input_uint_3_pointer Input
+   %local_id = OpVariable %input_uint_3_pointer Input
+   %group_id = OpVariable %input_uint_3_pointer Input
+%subgroup_lane = OpVariable %input_uint_pointer Input
+       %push = OpVariable %push_pointer PushConstant
+%shared_counts = OpVariable %shared_array_pointer Workgroup
+    %fiat_key = OpFunction %uint None %key_type
+%key_parameter = OpFunctionParameter %uint
+               OpFunctionEnd
+       %main = OpFunction %void None %main_type
+     %entry = OpLabel
+%local_vector = OpLoad %uint_3 %local_id
+      %local = OpCompositeExtract %uint %local_vector 0
+%invocation_vector = OpLoad %uint_3 %global_id
+%invocation = OpCompositeExtract %uint %invocation_vector 0
+%group_vector = OpLoad %uint_3 %group_id
+    %group = OpCompositeExtract %uint %group_vector 0
+%first_member = OpAccessChain %push_uint_pointer %push %three
+      %first = OpLoad %uint %first_member
+%count_member = OpAccessChain %push_uint_pointer %push %two
+      %count = OpLoad %uint %count_member
+%input_member = OpAccessChain %push_element_pointer %push %zero
+      %input = OpLoad %element_pointer %input_member
+%histogram_member = OpAccessChain %push_element_pointer %push %one
+%histogram = OpLoad %element_pointer %histogram_member
+%group_base = OpUDiv %uint %first %group_size
+      %tile = OpIAdd %uint %group_base %group
+%group_size_less_one = OpISub %uint %group_size %one
+%rounded_count = OpIAdd %uint %count %group_size_less_one
+     %tiles = OpUDiv %uint %rounded_count %group_size
+               OpBranch %zero_header
+%zero_header = OpLabel
+  %zero_slot = OpPhi %uint %local %entry %zero_next %zero_continue
+  %zero_more = OpULessThan %bool %zero_slot %buckets
+               OpLoopMerge %zero_done %zero_continue None
+               OpBranchConditional %zero_more %zero_body %zero_done
+  %zero_body = OpLabel
+%zero_pointer = OpAccessChain %shared_uint_pointer %shared_counts %zero_slot
+               OpStore %zero_pointer %zero NonPrivatePointer
+  %zero_next = OpIAdd %uint %zero_slot %group_size
+               OpBranch %zero_continue
+%zero_continue = OpLabel
+               OpBranch %zero_header
+  %zero_done = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+      %index = OpIAdd %uint %first %invocation
+%bucket_msb = OpExtInst %uint %glsl FindUMsb %buckets_less_one
+%bucket_bits = OpIAdd %uint %bucket_msb %one
+%within_count = OpULessThan %bool %index %count
+               OpBranch %count_entry
+%count_entry = OpLabel
+               OpSelectionMerge %after_count None
+               OpBranchConditional %within_count %count_body %after_count
+ %count_body = OpLabel
+ %source_pointer = OpPtrAccessChain %element_pointer %input %index
+     %source = OpLoad %uint %source_pointer Aligned 4
+     %bucket = OpFunctionCall %uint %fiat_key %source
+               OpBranch %after_count
+%after_count = OpLabel
+%bucket_or_sentinel = OpPhi %uint %bucket %count_body %buckets %count_entry
+%valid = OpULessThan %bool %bucket_or_sentinel %buckets
+%lane = OpLoad %uint %subgroup_lane
+%valid_lanes = OpGroupNonUniformBallot %uint_4 %subgroup %valid
+               OpBranch %match_header
+%match_header = OpLabel
+%match_bit = OpPhi %uint %zero %after_count %match_bit_next %match_continue
+%match = OpPhi %uint_4 %valid_lanes %after_count %match_next %match_continue
+%match_more = OpULessThan %bool %match_bit %bucket_bits
+               OpLoopMerge %match_done %match_continue None
+               OpBranchConditional %match_more %match_body %match_done
+%match_body = OpLabel
+%shifted = OpShiftRightLogical %uint %bucket_or_sentinel %match_bit
+%bit_value = OpBitwiseAnd %uint %shifted %one
+%bit_set = OpINotEqual %bool %bit_value %zero
+%bit_lanes = OpGroupNonUniformBallot %uint_4 %subgroup %bit_set
+%clear_lanes = OpNot %uint_4 %bit_lanes
+%same_lanes = OpSelect %uint_4 %bit_set %bit_lanes %clear_lanes
+%match_next = OpBitwiseAnd %uint_4 %match %same_lanes
+               OpBranch %match_continue
+%match_continue = OpLabel
+%match_bit_next = OpIAdd %uint %match_bit %one
+               OpBranch %match_header
+%match_done = OpLabel
+%leader = OpGroupNonUniformBallotFindLSB %uint %subgroup %match
+%is_leader_lane = OpIEqual %bool %lane %leader
+%is_leader = OpLogicalAnd %bool %valid %is_leader_lane
+               OpSelectionMerge %after_atomic None
+               OpBranchConditional %is_leader %atomic_body %after_atomic
+%atomic_body = OpLabel
+%tally = OpGroupNonUniformBallotBitCount %uint %subgroup Reduce %match
+%shared_slot = OpAccessChain %shared_uint_pointer %shared_counts %bucket_or_sentinel
+    %ignored = OpAtomicIAdd %uint %shared_slot %workgroup %semantics_workgroup %tally
+               OpBranch %after_atomic
+%after_atomic = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+               OpBranch %write_header
+%write_header = OpLabel
+ %write_slot = OpPhi %uint %local %after_atomic %write_next %write_continue
+ %write_more = OpULessThan %bool %write_slot %buckets
+               OpLoopMerge %write_done %write_continue None
+               OpBranchConditional %write_more %write_body %write_done
+ %write_body = OpLabel
+%shared_value_pointer = OpAccessChain %shared_uint_pointer %shared_counts %write_slot
+%shared_value = OpLoad %uint %shared_value_pointer NonPrivatePointer
+%histogram_base = OpIMul %uint %write_slot %tiles
+%histogram_index = OpIAdd %uint %histogram_base %tile
+%histogram_pointer = OpPtrAccessChain %element_pointer %histogram %histogram_index
+               OpStore %histogram_pointer %shared_value Aligned 4
+ %write_next = OpIAdd %uint %write_slot %group_size
+               OpBranch %write_continue
+%write_continue = OpLabel
+               OpBranch %write_header
+ %write_done = OpLabel
+               OpReturn
+               OpFunctionEnd
