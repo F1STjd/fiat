@@ -77,6 +77,19 @@ inline constexpr auto reduce_uint_words =
 #embed "reduce_uint.spv"
   }));
 
+inline constexpr auto reduce_subgroup_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_subgroup_float.spv"
+  }));
+inline constexpr auto reduce_subgroup_int_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_subgroup_int.spv"
+  }));
+inline constexpr auto reduce_subgroup_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_subgroup_uint.spv"
+  }));
+
 inline constexpr auto scan_inclusive_float_words =
   assemble_words(std::to_array<unsigned char>({
 #embed "scan_inclusive_float.spv"
@@ -100,6 +113,31 @@ inline constexpr auto scan_exclusive_int_words =
 inline constexpr auto scan_exclusive_uint_words =
   assemble_words(std::to_array<unsigned char>({
 #embed "scan_exclusive_uint.spv"
+  }));
+
+inline constexpr auto scan_subgroup_inclusive_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "scan_subgroup_inclusive_float.spv"
+  }));
+inline constexpr auto scan_subgroup_inclusive_int_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "scan_subgroup_inclusive_int.spv"
+  }));
+inline constexpr auto scan_subgroup_inclusive_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "scan_subgroup_inclusive_uint.spv"
+  }));
+inline constexpr auto scan_subgroup_exclusive_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "scan_subgroup_exclusive_float.spv"
+  }));
+inline constexpr auto scan_subgroup_exclusive_int_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "scan_subgroup_exclusive_int.spv"
+  }));
+inline constexpr auto scan_subgroup_exclusive_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "scan_subgroup_exclusive_uint.spv"
   }));
 
 inline constexpr auto predicate_float_words =
@@ -133,9 +171,19 @@ inline constexpr auto histogram_uint_words =
 #embed "histogram_uint.spv"
   }));
 
+inline constexpr auto histogram_subgroup_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "histogram_subgroup_uint.spv"
+  }));
+
 inline constexpr auto tile_histogram_uint_words =
   assemble_words(std::to_array<unsigned char>({
 #embed "tile_histogram_uint.spv"
+  }));
+
+inline constexpr auto tile_subgroup_histogram_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "tile_histogram_subgroup_uint.spv"
   }));
 
 inline constexpr auto stable_scatter_uint_words =
