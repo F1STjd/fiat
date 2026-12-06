@@ -80,7 +80,7 @@ export struct stage_schedule
 {
   std::uint32_t                    group_size {};
   std::uint32_t                    items_per_invocation {1U};
-  std::optional<collective_method> collective {};
+  std::optional<collective_method> collective;
 };
 
 export enum class skeleton_kind : std::uint8_t
