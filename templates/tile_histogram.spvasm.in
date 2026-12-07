@@ -3,10 +3,13 @@
 ; The splicer replaces the Import declaration of %fiat_key (uint -> uint) with the
 ; traced definition, and removes OpCapability Linkage plus the LinkageAttributes decorations.
 ; One entry point: fiat_tile_histogram. Zero a Workgroup table, Workgroup-scope
-; atomic add, barrier, then a non-atomic write of shared[digit] into
+; atomic adds over the tile, barrier, then a non-atomic write of shared[digit] into
 ; histogram[digit * tiles + tile] (digit-major; one writer per slot). Group size is
-; SpecId 0; bucket count is SpecId 1. tiles = ceil(count / group_size).
-; tile = first / group_size + WorkgroupId.x. Out-of-range keys (key >= buckets) are skipped.
+; SpecId 0; bucket count is SpecId 1; items per invocation is SpecId 3 (CA5).
+; tile_size = group_size * items; tiles = ceil(count / tile_size);
+; tile = first / tile_size + WorkgroupId.x. Round r of the tile reads element
+; tile * tile_size + r * group_size + LocalInvocationId.x (coalesced per round).
+; Out-of-range keys (key >= buckets) are skipped.
 ; Invariant (one reader per element): an invocation reads input[i] only to add one
 ; to its workgroup's private table; histogram lives in a different buffer.
 ; Push block (fiat stage protocol): input @0, histogram @8, count @16, first @20,
@@ -19,14 +22,14 @@
                OpCapability Linkage
        %glsl = OpExtInstImport "GLSL.std.450"
                OpMemoryModel PhysicalStorageBuffer64 Vulkan
-               OpEntryPoint GLCompute %main "fiat_tile_histogram" %global_id %local_id %group_id %push %shared_counts
+               OpEntryPoint GLCompute %main "fiat_tile_histogram" %local_id %group_id %push %shared_counts
                OpExecutionModeId %main LocalSizeId %group_size %one %one
                OpDecorate %fiat_key LinkageAttributes "fiat_key" Import
-               OpDecorate %global_id BuiltIn GlobalInvocationId
                OpDecorate %local_id BuiltIn LocalInvocationId
                OpDecorate %group_id BuiltIn WorkgroupId
                OpDecorate %group_size SpecId 0
                OpDecorate %buckets SpecId 1
+               OpDecorate %items SpecId 3
                OpDecorate %element_pointer ArrayStride 4
                OpDecorate %argument_array ArrayStride 4
                OpDecorate %push_type Block
@@ -59,10 +62,11 @@
 %semantics_workgroup = OpConstant %uint 24840
  %group_size = OpSpecConstant %uint 256
     %buckets = OpSpecConstant %uint 256
+      %items = OpSpecConstant %uint 16
+  %tile_size = OpSpecConstantOp %uint IMul %group_size %items
 %shared_array = OpTypeArray %uint %buckets
 %shared_array_pointer = OpTypePointer Workgroup %shared_array
 %shared_uint_pointer = OpTypePointer Workgroup %uint
-  %global_id = OpVariable %input_uint_3_pointer Input
    %local_id = OpVariable %input_uint_3_pointer Input
    %group_id = OpVariable %input_uint_3_pointer Input
        %push = OpVariable %push_pointer PushConstant
@@ -74,8 +78,6 @@
      %entry = OpLabel
 %local_vector = OpLoad %uint_3 %local_id
       %local = OpCompositeExtract %uint %local_vector 0
-%invocation_vector = OpLoad %uint_3 %global_id
-%invocation = OpCompositeExtract %uint %invocation_vector 0
 %group_vector = OpLoad %uint_3 %group_id
     %group = OpCompositeExtract %uint %group_vector 0
 %first_member = OpAccessChain %push_uint_pointer %push %three
@@ -86,11 +88,13 @@
       %input = OpLoad %element_pointer %input_member
 %histogram_member = OpAccessChain %push_element_pointer %push %one
 %histogram = OpLoad %element_pointer %histogram_member
-%group_base = OpUDiv %uint %first %group_size
+%group_base = OpUDiv %uint %first %tile_size
       %tile = OpIAdd %uint %group_base %group
-%group_size_less_one = OpISub %uint %group_size %one
-%rounded_count = OpIAdd %uint %count %group_size_less_one
-     %tiles = OpUDiv %uint %rounded_count %group_size
+%tile_size_less_one = OpISub %uint %tile_size %one
+%rounded_count = OpIAdd %uint %count %tile_size_less_one
+     %tiles = OpUDiv %uint %rounded_count %tile_size
+ %tile_first = OpIMul %uint %tile %tile_size
+%local_first = OpIAdd %uint %tile_first %local
                OpBranch %zero_header
 %zero_header = OpLabel
   %zero_slot = OpPhi %uint %local %entry %zero_next %zero_continue
@@ -106,7 +110,15 @@
                OpBranch %zero_header
   %zero_done = OpLabel
                OpControlBarrier %workgroup %workgroup %semantics_workgroup
-      %index = OpIAdd %uint %first %invocation
+               OpBranch %round_header
+%round_header = OpLabel
+      %round = OpPhi %uint %zero %zero_done %round_next %round_continue
+ %round_more = OpULessThan %bool %round %items
+               OpLoopMerge %round_done %round_continue None
+               OpBranchConditional %round_more %round_body %round_done
+ %round_body = OpLabel
+%round_offset = OpIMul %uint %round %group_size
+      %index = OpIAdd %uint %local_first %round_offset
 %within_count = OpULessThan %bool %index %count
                OpSelectionMerge %after_count None
                OpBranchConditional %within_count %count_body %after_count
@@ -124,10 +136,15 @@
 %after_atomic = OpLabel
                OpBranch %after_count
 %after_count = OpLabel
+               OpBranch %round_continue
+%round_continue = OpLabel
+ %round_next = OpIAdd %uint %round %one
+               OpBranch %round_header
+ %round_done = OpLabel
                OpControlBarrier %workgroup %workgroup %semantics_workgroup
                OpBranch %write_header
 %write_header = OpLabel
- %write_slot = OpPhi %uint %local %after_count %write_next %write_continue
+ %write_slot = OpPhi %uint %local %round_done %write_next %write_continue
  %write_more = OpULessThan %bool %write_slot %buckets
                OpLoopMerge %write_done %write_continue None
                OpBranchConditional %write_more %write_body %write_done
@@ -136,8 +153,8 @@
 %shared_value = OpLoad %uint %shared_value_pointer NonPrivatePointer
 %histogram_base = OpIMul %uint %write_slot %tiles
 %histogram_index = OpIAdd %uint %histogram_base %tile
-%hostogram_pointer = OpPtrAccessChain %element_pointer %histogram %histogram_index
-               OpStore %hostogram_pointer %shared_value Aligned 4
+%histogram_pointer = OpPtrAccessChain %element_pointer %histogram %histogram_index
+               OpStore %histogram_pointer %shared_value Aligned 4
  %write_next = OpIAdd %uint %write_slot %group_size
                OpBranch %write_continue
 %write_continue = OpLabel

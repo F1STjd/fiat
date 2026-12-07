@@ -4,11 +4,16 @@
 ; traced definition, and removes OpCapability Linkage plus the LinkageAttributes decorations.
 ; One entry point: fiat_stable_scatter. Group size is SpecId 0; bucket count is SpecId 1;
 ; companion count is SpecId 2 (0 = keys only, 1 = keys and values to the same
-; destinations); its branch is folded when the pipeline is created. After a 24840
-; barrier, each lane counts earlier shared digits (earlier < local) for its local rank.
-; Destination is scanned[digit * tiles + tile] + rank. tiles = ceil(count / group_size).
-; tile = first / group_size + WorkgroupId.x. Out-of-range lanes store a sentinel
-; (buckets) in shared so they do not contribute to any rank.
+; destinations); its branch is folded when the pipeline is created. Items per invocation
+; is SpecId 3 (CA5): tile_size = group_size * items; tiles = ceil(count / tile_size);
+; tile = first / tile_size + WorkgroupId.x. Workgroup rank (the portable path):
+; shared_offsets[d] starts at scanned[d * tiles + tile]. Round r handles element
+; tile * tile_size + r * group_size + LocalInvocationId.x: every lane stores its digit
+; (or the sentinel, buckets) in shared_digits, barrier, counts equal digits at earlier
+; lanes (its rank in the round) and at all lanes (the round total), writes to
+; shared_offsets[digit] + rank, barrier, and the last lane of each digit advances
+; shared_offsets[digit] by the round total. Element order within the tile is
+; (round, lane), which is index order, so the scatter is stable.
 ; Invariant (one reader per element): an invocation reads input[i] (and
 ; input_values[i]) only to write output[destination] (and output_values[destination]);
 ; those are different buffers.
@@ -23,15 +28,15 @@
                OpCapability Linkage
        %glsl = OpExtInstImport "GLSL.std.450"
                OpMemoryModel PhysicalStorageBuffer64 Vulkan
-               OpEntryPoint GLCompute %main "fiat_stable_scatter" %global_id %local_id %group_id %push %shared_digits
+               OpEntryPoint GLCompute %main "fiat_stable_scatter" %local_id %group_id %push %shared_digits %shared_offsets
                OpExecutionModeId %main LocalSizeId %group_size %one %one
                OpDecorate %fiat_key LinkageAttributes "fiat_key" Import
-               OpDecorate %global_id BuiltIn GlobalInvocationId
                OpDecorate %local_id BuiltIn LocalInvocationId
                OpDecorate %group_id BuiltIn WorkgroupId
                OpDecorate %group_size SpecId 0
                OpDecorate %buckets SpecId 1
                OpDecorate %companions SpecId 2
+               OpDecorate %items SpecId 3
                OpDecorate %element_pointer ArrayStride 4
                OpDecorate %argument_array ArrayStride 4
                OpDecorate %push_type Block
@@ -71,15 +76,19 @@
  %group_size = OpSpecConstant %uint 256
     %buckets = OpSpecConstant %uint 256
  %companions = OpSpecConstant %uint 0
+      %items = OpSpecConstant %uint 16
+  %tile_size = OpSpecConstantOp %uint IMul %group_size %items
 %carries_values = OpSpecConstantOp %bool INotEqual %companions %zero
 %shared_array = OpTypeArray %uint %group_size
 %shared_array_pointer = OpTypePointer Workgroup %shared_array
+%offset_array = OpTypeArray %uint %buckets
+%offset_array_pointer = OpTypePointer Workgroup %offset_array
 %shared_uint_pointer = OpTypePointer Workgroup %uint
-  %global_id = OpVariable %input_uint_3_pointer Input
    %local_id = OpVariable %input_uint_3_pointer Input
    %group_id = OpVariable %input_uint_3_pointer Input
        %push = OpVariable %push_pointer PushConstant
 %shared_digits = OpVariable %shared_array_pointer Workgroup
+%shared_offsets = OpVariable %offset_array_pointer Workgroup
     %fiat_key = OpFunction %uint None %key_type
 %key_parameter = OpFunctionParameter %uint
                OpFunctionEnd
@@ -87,10 +96,8 @@
       %entry = OpLabel
 %local_vector = OpLoad %uint_3 %local_id
       %local = OpCompositeExtract %uint %local_vector 0
-%invocation_vector = OpLoad %uint_3 %global_id
- %invocation = OpCompositeExtract %uint %invocation_vector 0
 %group_vector = OpLoad %uint_3 %group_id
-    %group = OpCompositeExtract %uint %group_vector 0
+      %group = OpCompositeExtract %uint %group_vector 0
 %first_member = OpAccessChain %push_uint_pointer %push %six
       %first = OpLoad %uint %first_member
 %count_member = OpAccessChain %push_uint_pointer %push %five
@@ -101,63 +108,86 @@
      %output = OpLoad %element_pointer %output_member
 %scanned_member = OpAccessChain %push_element_pointer %push %two
     %scanned = OpLoad %element_pointer %scanned_member
-%group_base = OpUDiv %uint %first %group_size
-      %tile = OpIAdd %uint %group_base %group
-%group_size_less_one = OpISub %uint %group_size %one
-%rounded_count = OpIAdd %uint %count %group_size_less_one
-     %tiles = OpUDiv %uint %rounded_count %group_size
-     %index = OpIAdd %uint %first %invocation
+ %group_base = OpUDiv %uint %first %tile_size
+       %tile = OpIAdd %uint %group_base %group
+%tile_size_less_one = OpISub %uint %tile_size %one
+%rounded_count = OpIAdd %uint %count %tile_size_less_one
+      %tiles = OpUDiv %uint %rounded_count %tile_size
+ %tile_first = OpIMul %uint %tile %tile_size
+%local_first = OpIAdd %uint %tile_first %local
+               OpBranch %offset_header
+%offset_header = OpLabel
+%offset_slot = OpPhi %uint %local %entry %offset_next %offset_continue
+%offset_more = OpULessThan %bool %offset_slot %buckets
+               OpLoopMerge %offset_done %offset_continue None
+               OpBranchConditional %offset_more %offset_body %offset_done
+%offset_body = OpLabel
+%offset_base = OpIMul %uint %offset_slot %tiles
+%offset_index = OpIAdd %uint %offset_base %tile
+%offset_source = OpPtrAccessChain %element_pointer %scanned %offset_index
+%offset_value = OpLoad %uint %offset_source Aligned 4
+%offset_pointer = OpAccessChain %shared_uint_pointer %shared_offsets %offset_slot
+               OpStore %offset_pointer %offset_value NonPrivatePointer
+%offset_next = OpIAdd %uint %offset_slot %group_size
+               OpBranch %offset_continue
+%offset_continue = OpLabel
+               OpBranch %offset_header
+%offset_done = OpLabel
+               OpBranch %round_header
+%round_header = OpLabel
+      %round = OpPhi %uint %zero %offset_done %round_next %round_continue
+ %round_more = OpULessThan %bool %round %items
+               OpLoopMerge %round_done %round_continue None
+               OpBranchConditional %round_more %round_body %round_done
+ %round_body = OpLabel
+%round_offset = OpIMul %uint %round %group_size
+      %index = OpIAdd %uint %local_first %round_offset
 %within_count = OpULessThan %bool %index %count
-               OpSelectionMerge %after_store None
-               OpBranchConditional %within_count %store_digit %store_sentinel
-%store_digit = OpLabel
+               OpSelectionMerge %after_load None
+               OpBranchConditional %within_count %load_body %after_load
+  %load_body = OpLabel
 %source_pointer = OpPtrAccessChain %element_pointer %input %index
      %source = OpLoad %uint %source_pointer Aligned 4
      %bucket = OpFunctionCall %uint %fiat_key %source
 %within_buckets = OpULessThan %bool %bucket %buckets
-    %stored = OpSelect %uint %within_buckets %bucket %buckets
+%bucket_or_sentinel = OpSelect %uint %within_buckets %bucket %buckets
+               OpBranch %after_load
+ %after_load = OpLabel
+      %digit = OpPhi %uint %bucket_or_sentinel %load_body %buckets %round_body
+        %key = OpPhi %uint %source %load_body %zero %round_body
 %digit_pointer = OpAccessChain %shared_uint_pointer %shared_digits %local
-               OpStore %digit_pointer %stored NonPrivatePointer
-               OpBranch %after_store
-%store_sentinel = OpLabel
-%sentinel_pointer = OpAccessChain %shared_uint_pointer %shared_digits %local
-               OpStore %sentinel_pointer %buckets NonPrivatePointer
-               OpBranch %after_store
-%after_store = OpLabel
+               OpStore %digit_pointer %digit NonPrivatePointer
                OpControlBarrier %workgroup %workgroup %semantics_workgroup
-               OpSelectionMerge %done None
-               OpBranchConditional %within_count %scatter_body %done
-%scatter_body = OpLabel
-%key_pointer = OpPtrAccessChain %element_pointer %input %index
-       %key = OpLoad %uint %key_pointer Aligned 4
-      %digit = OpFunctionCall %uint %fiat_key %key
-%digit_within_buckets = OpULessThan %bool %digit %buckets
-               OpSelectionMerge %after_write None
-               OpBranchConditional %digit_within_buckets %rank_setup %after_write
+      %valid = OpULessThan %bool %digit %buckets
+               OpSelectionMerge %after_rank None
+               OpBranchConditional %valid %rank_setup %after_rank
  %rank_setup = OpLabel
                OpBranch %rank_header
 %rank_header = OpLabel
-    %earlier = OpPhi %uint %zero %rank_setup %earlier_next %rank_continue
+       %lane = OpPhi %uint %zero %rank_setup %lane_next %rank_continue
        %rank = OpPhi %uint %zero %rank_setup %rank_next %rank_continue
-  %rank_more = OpULessThan %bool %earlier %local
+      %total = OpPhi %uint %zero %rank_setup %total_next %rank_continue
+  %rank_more = OpULessThan %bool %lane %group_size
                OpLoopMerge %rank_done %rank_continue None
                OpBranchConditional %rank_more %rank_body %rank_done
   %rank_body = OpLabel
-%earlier_pointer = OpAccessChain %shared_uint_pointer %shared_digits %earlier
-%earlier_digit = OpLoad %uint %earlier_pointer NonPrivatePointer
-      %same = OpIEqual %bool %earlier_digit %digit
-  %increment = OpSelect %uint %same %one %zero
-  %rank_next = OpIAdd %uint %rank %increment
-%earlier_next = OpIAdd %uint %earlier %one
+%lane_pointer = OpAccessChain %shared_uint_pointer %shared_digits %lane
+ %lane_digit = OpLoad %uint %lane_pointer NonPrivatePointer
+       %same = OpIEqual %bool %lane_digit %digit
+    %earlier = OpULessThan %bool %lane %local
+%same_earlier = OpLogicalAnd %bool %same %earlier
+%rank_increment = OpSelect %uint %same_earlier %one %zero
+  %rank_next = OpIAdd %uint %rank %rank_increment
+%total_increment = OpSelect %uint %same %one %zero
+ %total_next = OpIAdd %uint %total %total_increment
+  %lane_next = OpIAdd %uint %lane %one
                OpBranch %rank_continue
 %rank_continue = OpLabel
                OpBranch %rank_header
   %rank_done = OpLabel
-%scanned_base = OpIMul %uint %digit %tiles
-%scanned_index = OpIAdd %uint %scanned_base %tile
-%scanned_pointer = OpPtrAccessChain %element_pointer %scanned %scanned_index
-%scanned_value = OpLoad %uint %scanned_pointer Aligned 4
-%destination = OpIAdd %uint %scanned_value %rank
+%base_pointer = OpAccessChain %shared_uint_pointer %shared_offsets %digit
+ %digit_base = OpLoad %uint %base_pointer NonPrivatePointer
+%destination = OpIAdd %uint %digit_base %rank
 %output_pointer = OpPtrAccessChain %element_pointer %output %destination
                OpStore %output_pointer %key Aligned 4
                OpSelectionMerge %after_values None
@@ -173,9 +203,27 @@
                OpStore %output_value_pointer %value Aligned 4
                OpBranch %after_values
 %after_values = OpLabel
-               OpBranch %after_write
-%after_write = OpLabel
-               OpBranch %done
-       %done = OpLabel
+               OpBranch %after_rank
+ %after_rank = OpLabel
+ %round_rank = OpPhi %uint %zero %after_load %rank %after_values
+%round_total = OpPhi %uint %zero %after_load %total %after_values
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+%rank_plus_one = OpIAdd %uint %round_rank %one
+    %is_last = OpIEqual %bool %rank_plus_one %round_total
+%advances = OpLogicalAnd %bool %valid %is_last
+               OpSelectionMerge %after_advance None
+               OpBranchConditional %advances %advance_body %after_advance
+%advance_body = OpLabel
+%advance_pointer = OpAccessChain %shared_uint_pointer %shared_offsets %digit
+%advance_base = OpLoad %uint %advance_pointer NonPrivatePointer
+%advanced = OpIAdd %uint %advance_base %round_total
+               OpStore %advance_pointer %advanced NonPrivatePointer
+               OpBranch %after_advance
+%after_advance = OpLabel
+               OpBranch %round_continue
+%round_continue = OpLabel
+ %round_next = OpIAdd %uint %round %one
+               OpBranch %round_header
+ %round_done = OpLabel
                OpReturn
                OpFunctionEnd
