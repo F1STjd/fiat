@@ -1085,8 +1085,9 @@ repeat(PassBuilder build_pass)
 
 export
 template<
-  std::uint32_t Buckets,
-  std::uint32_t Companions = 0U,
+  std::uint32_t   Buckets,
+  std::uint32_t   Companions = 0U,
+  collective_path Path       = device_chosen_t,
   class Key,
   class... Arguments
 >
@@ -1167,8 +1168,10 @@ stable_bucket_partition_nodes(
   {
     return std::tuple {
       make_node(
-        tile_histogram<Buckets>(key, arguments...), keys_input, histogram),
-      make_node(exclusive_scan(plus {}, 0U), histogram, offsets),
+        tile_histogram<Buckets>(key, arguments...) | Path {},
+        keys_input,
+        histogram),
+      make_node(exclusive_scan(plus {}, 0U) | Path {}, histogram, offsets),
       make_node(
         stable_scatter<Buckets, 0U>(key, arguments...),
         keys_input,
@@ -1182,8 +1185,10 @@ stable_bucket_partition_nodes(
   {
     return std::tuple {
       make_node(
-        tile_histogram<Buckets>(key, arguments...), keys_input, histogram),
-      make_node(exclusive_scan(plus {}, 0U), histogram, offsets),
+        tile_histogram<Buckets>(key, arguments...) | Path {},
+        keys_input,
+        histogram),
+      make_node(exclusive_scan(plus {}, 0U) | Path {}, histogram, offsets),
       make_node(
         stable_scatter<Buckets, 1U>(key, arguments...),
         keys_input,
@@ -1197,8 +1202,9 @@ stable_bucket_partition_nodes(
 
 export
 template<
-  std::uint32_t Buckets,
-  std::uint32_t Companions = 0U,
+  std::uint32_t   Buckets,
+  std::uint32_t   Companions = 0U,
+  collective_path Path       = device_chosen_t,
   class Key,
   class... Arguments
 >
@@ -1207,7 +1213,7 @@ stable_bucket_partition(std::uint32_t count, Key key, Arguments... arguments)
 {
   return std::apply(
     [](auto... nodes) -> auto { return make_graph(std::move(nodes)...); },
-    stable_bucket_partition_nodes<Buckets, Companions>(
+    stable_bucket_partition_nodes<Buckets, Companions, Path>(
       count, key, arguments...));
 }
 
