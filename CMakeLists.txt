@@ -98,7 +98,8 @@ foreach(ELEMENT IN ITEMS float int uint)
     fiat_add_template(scan_subgroup_${MODE}_${ELEMENT} scan_subgroup)
   endforeach()
 endforeach()
-foreach(TEMPLATE IN ITEMS histogram_subgroup tile_histogram_subgroup)
+foreach(
+  TEMPLATE IN ITEMS histogram_subgroup tile_histogram_subgroup stable_scatter_subgroup)
   fiat_add_template(${TEMPLATE}_uint ${TEMPLATE})
 endforeach()
 

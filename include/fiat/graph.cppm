@@ -1171,7 +1171,7 @@ stable_bucket_partition_nodes(
         histogram),
       make_node(exclusive_scan(plus {}, 0U) | Path {}, histogram, offsets),
       make_node(
-        stable_scatter<Buckets, 0U, Items>(key, arguments...),
+        stable_scatter<Buckets, 0U, Items>(key, arguments...) | Path {},
         keys_input,
         keys_output,
         offsets,
@@ -1188,7 +1188,7 @@ stable_bucket_partition_nodes(
         histogram),
       make_node(exclusive_scan(plus {}, 0U) | Path {}, histogram, offsets),
       make_node(
-        stable_scatter<Buckets, 1U, Items>(key, arguments...),
+        stable_scatter<Buckets, 1U, Items>(key, arguments...) | Path {},
         keys_input,
         keys_output,
         offsets,

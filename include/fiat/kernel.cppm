@@ -57,6 +57,7 @@ export inline constexpr std::string_view histogram_global_entry {
 };
 export inline constexpr std::uint32_t buckets_constant_id {1U};
 export inline constexpr std::uint32_t items_constant_id {3U};
+export inline constexpr std::uint32_t subgroup_slots_constant_id {4U};
 export inline constexpr std::uint32_t tile_group_size {256U};
 export inline constexpr std::uint32_t default_items_per_invocation {16U};
 export inline constexpr std::uint32_t items_per_invocation_limit {32U};
@@ -1018,6 +1019,21 @@ template<
 constexpr auto
 operator |(tile_histogram_stage<Buckets, Key, Existing, Items> stage, Path)
   -> tile_histogram_stage<Buckets, Key, Path, Items>
+{ return {.arguments = std::move(stage.arguments)}; }
+
+export
+template<
+  std::uint32_t Buckets,
+  std::uint32_t Companions,
+  class Key,
+  class Existing,
+  std::uint32_t   Items,
+  collective_path Path
+>
+constexpr auto
+operator |(
+  stable_scatter_stage<Buckets, Companions, Key, Existing, Items> stage, Path)
+  -> stable_scatter_stage<Buckets, Companions, Key, Path, Items>
 { return {.arguments = std::move(stage.arguments)}; }
 
 static_assert(

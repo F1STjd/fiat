@@ -105,7 +105,8 @@ supports_subgroup_collective(skeleton_kind skeleton) noexcept -> bool
          skeleton == skeleton_kind::inclusive_scan ||
          skeleton == skeleton_kind::exclusive_scan ||
          skeleton == skeleton_kind::histogram ||
-         skeleton == skeleton_kind::tile_histogram;
+         skeleton == skeleton_kind::tile_histogram ||
+         skeleton == skeleton_kind::stable_scatter;
 }
 
 export constexpr
@@ -408,14 +409,18 @@ skeleton_words() -> std::span<const std::uint32_t>
     {
       static_assert(
         std::same_as<Element, std::uint32_t>,
-        "fiat histogram skeletons take std::uint32_t elements");
+        "fiat histogram and scatter skeletons take std::uint32_t elements");
       if constexpr (Skeleton == skeleton_kind::histogram)
       {
         return histogram_subgroup_uint_words;
       }
-      else
+      else if constexpr (Skeleton == skeleton_kind::tile_histogram)
       {
         return tile_histogram_subgroup_uint_words;
+      }
+      else
+      {
+        return stable_scatter_subgroup_uint_words;
       }
     }
   }

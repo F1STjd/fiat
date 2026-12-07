@@ -191,6 +191,11 @@ inline constexpr auto stable_scatter_uint_words =
 #embed "stable_scatter_uint.spv"
   }));
 
+inline constexpr auto stable_scatter_subgroup_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "stable_scatter_subgroup_uint.spv"
+  }));
+
 #if defined(__clang__)
   #pragma clang diagnostic pop
 #endif
