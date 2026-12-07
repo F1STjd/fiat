@@ -108,6 +108,14 @@ supports_subgroup_collective(skeleton_kind skeleton) noexcept -> bool
          skeleton == skeleton_kind::tile_histogram;
 }
 
+export constexpr
+auto
+supports_tiling(skeleton_kind skeleton) noexcept -> bool
+{
+  return skeleton == skeleton_kind::tile_histogram ||
+         skeleton == skeleton_kind::stable_scatter;
+}
+
 export enum class splice_point : std::uint8_t
 {
   operation,
@@ -615,8 +623,10 @@ compile(const Stage&)
       std::has_single_bit(Stage::schedule.group_size),
     "fiat stage group_size must be 0 (the context's) or a power of two");
   static_assert(
-    Stage::schedule.items_per_invocation == 1U,
-    "fiat stage items_per_invocation must be 1");
+    Stage::schedule.items_per_invocation == 1U ||
+      (supports_tiling(Stage::skeleton) && Stage::schedule.group_size != 0U),
+    "fiat stage items_per_invocation must be 1, except on a tiled stage with a "
+    "fixed group_size");
   static_assert(
     std::ranges::all_of(
       Stage::dispatches,

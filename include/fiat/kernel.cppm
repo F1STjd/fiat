@@ -56,6 +56,10 @@ export inline constexpr std::string_view histogram_global_entry {
   "fiat_histogram_global"
 };
 export inline constexpr std::uint32_t buckets_constant_id {1U};
+export inline constexpr std::uint32_t items_constant_id {3U};
+export inline constexpr std::uint32_t tile_group_size {256U};
+export inline constexpr std::uint32_t default_items_per_invocation {16U};
+export inline constexpr std::uint32_t items_per_invocation_limit {32U};
 
 export inline constexpr std::string_view tile_histogram_entry {
   "fiat_tile_histogram"
@@ -370,17 +374,25 @@ static_assert(
 export template<
   std::uint32_t Buckets,
   class Key,
-  collective_path Path = device_chosen_t
+  collective_path Path  = device_chosen_t,
+  std::uint32_t   Items = default_items_per_invocation
 >
 struct tile_histogram_stage
 {
   static_assert(
     Buckets >= 1U, "fiat::tile_histogram needs at least one bucket");
+  static_assert(
+    Items >= 1U && Items <= items_per_invocation_limit,
+    "fiat::tile_histogram items per invocation must be between 1 and 32");
 
   static constexpr stage_class    kind {stage_class::sink};
   static constexpr skeleton_kind  skeleton {skeleton_kind::tile_histogram};
-  static constexpr stage_schedule schedule {.collective = collective_of<Path>};
-  static constexpr std::array     dispatches {
+  static constexpr stage_schedule schedule {
+    .group_size           = tile_group_size,
+    .items_per_invocation = Items,
+    .collective           = collective_of<Path>,
+  };
+  static constexpr std::array dispatches {
     dispatch_rule {.entry = tile_histogram_entry},
   };
   static constexpr std::uint32_t buckets {Buckets};
@@ -397,10 +409,15 @@ struct tile_histogram_stage
 };
 
 export
-template<std::uint32_t Buckets, class Key, class... Arguments>
+template<
+  std::uint32_t Buckets,
+  std::uint32_t Items = default_items_per_invocation,
+  class Key,
+  class... Arguments
+>
 constexpr auto
 tile_histogram(Key, Arguments... arguments)
-  -> tile_histogram_stage<Buckets, Key>
+  -> tile_histogram_stage<Buckets, Key, device_chosen_t, Items>
 {
   static_assert(
     std::is_empty_v<Key> && std::default_initializable<Key>,
@@ -441,18 +458,31 @@ static_assert(
   "the tile-histogram template keeps 26 argument words after the input and "
   "histogram");
 
-export template<std::uint32_t Buckets, std::uint32_t Companions, class Key>
+export template<
+  std::uint32_t Buckets,
+  std::uint32_t Companions,
+  class Key,
+  collective_path Path  = device_chosen_t,
+  std::uint32_t   Items = default_items_per_invocation
+>
 struct stable_scatter_stage
 {
   static_assert(
     Buckets >= 1U, "fiat::stable_scatter needs at least one bucket");
   static_assert(
     Companions <= 1U, "fiat::stable_scatter carries at most one companion");
+  static_assert(
+    Items >= 1U && Items <= items_per_invocation_limit,
+    "fiat::stable_scatter items per invocation must be between 1 and 32");
 
   static constexpr stage_class    kind {stage_class::permute};
   static constexpr skeleton_kind  skeleton {skeleton_kind::stable_scatter};
-  static constexpr stage_schedule schedule {};
-  static constexpr std::array     dispatches {
+  static constexpr stage_schedule schedule {
+    .group_size           = tile_group_size,
+    .items_per_invocation = Items,
+    .collective           = collective_of<Path>
+  };
+  static constexpr std::array dispatches {
     dispatch_rule {.entry = stable_scatter_entry},
   };
   static constexpr std::uint32_t buckets {Buckets};
@@ -476,12 +506,13 @@ export
 template<
   std::uint32_t Buckets,
   std::uint32_t Companions = 0U,
+  std::uint32_t Items      = default_items_per_invocation,
   class Key,
   class... Arguments
 >
 constexpr auto
 stable_scatter(Key, Arguments... arguments)
-  -> stable_scatter_stage<Buckets, Companions, Key>
+  -> stable_scatter_stage<Buckets, Companions, Key, device_chosen_t, Items>
 {
   static_assert(
     std::is_empty_v<Key> && std::default_initializable<Key>,
@@ -977,10 +1008,16 @@ operator |(histogram_stage<Buckets, Mode, Key, Existing> stage, Path)
 { return {.arguments = std::move(stage.arguments)}; }
 
 export
-template<std::uint32_t Buckets, class Key, class Existing, collective_path Path>
+template<
+  std::uint32_t Buckets,
+  class Key,
+  class Existing,
+  std::uint32_t   Items,
+  collective_path Path
+>
 constexpr auto
-operator |(tile_histogram_stage<Buckets, Key, Existing> stage, Path)
-  -> tile_histogram_stage<Buckets, Key, Path>
+operator |(tile_histogram_stage<Buckets, Key, Existing, Items> stage, Path)
+  -> tile_histogram_stage<Buckets, Key, Path, Items>
 { return {.arguments = std::move(stage.arguments)}; }
 
 static_assert(

@@ -1088,6 +1088,7 @@ template<
   std::uint32_t   Buckets,
   std::uint32_t   Companions = 0U,
   collective_path Path       = device_chosen_t,
+  std::uint32_t   Items      = default_items_per_invocation,
   class Key,
   class... Arguments
 >
@@ -1105,15 +1106,12 @@ stable_bucket_partition_nodes(
     graph_error("fiat::stable_bucket_partition needs at least one element");
   }
 
-  constexpr std::uint32_t default_group_size {256U};
-  const std::size_t       element_count {count};
-  const std::size_t       element_bytes {
+  constexpr std::size_t tile_size {std::size_t {tile_group_size} * Items};
+  const std::size_t     element_count {count};
+  const std::size_t     element_bytes {
     std::saturating_mul(element_count, sizeof(std::uint32_t)),
   };
-  const std::size_t tile_count {
-    (element_count + std::size_t {default_group_size} - 1UZ) /
-      std::size_t {default_group_size},
-  };
+  const std::size_t tile_count {(element_count + tile_size - 1UZ) / tile_size};
   const std::size_t table_words {
     std::saturating_mul(std::size_t {Buckets}, tile_count),
   };
@@ -1168,12 +1166,12 @@ stable_bucket_partition_nodes(
   {
     return std::tuple {
       make_node(
-        tile_histogram<Buckets>(key, arguments...) | Path {},
+        tile_histogram<Buckets, Items>(key, arguments...) | Path {},
         keys_input,
         histogram),
       make_node(exclusive_scan(plus {}, 0U) | Path {}, histogram, offsets),
       make_node(
-        stable_scatter<Buckets, 0U>(key, arguments...),
+        stable_scatter<Buckets, 0U, Items>(key, arguments...),
         keys_input,
         keys_output,
         offsets,
@@ -1185,12 +1183,12 @@ stable_bucket_partition_nodes(
   {
     return std::tuple {
       make_node(
-        tile_histogram<Buckets>(key, arguments...) | Path {},
+        tile_histogram<Buckets, Items>(key, arguments...) | Path {},
         keys_input,
         histogram),
       make_node(exclusive_scan(plus {}, 0U) | Path {}, histogram, offsets),
       make_node(
-        stable_scatter<Buckets, 1U>(key, arguments...),
+        stable_scatter<Buckets, 1U, Items>(key, arguments...),
         keys_input,
         keys_output,
         offsets,
@@ -1205,6 +1203,7 @@ template<
   std::uint32_t   Buckets,
   std::uint32_t   Companions = 0U,
   collective_path Path       = device_chosen_t,
+  std::uint32_t   Items      = default_items_per_invocation,
   class Key,
   class... Arguments
 >
@@ -1213,7 +1212,7 @@ stable_bucket_partition(std::uint32_t count, Key key, Arguments... arguments)
 {
   return std::apply(
     [](auto... nodes) -> auto { return make_graph(std::move(nodes)...); },
-    stable_bucket_partition_nodes<Buckets, Companions, Path>(
+    stable_bucket_partition_nodes<Buckets, Companions, Path, Items>(
       count, key, arguments...));
 }
 
