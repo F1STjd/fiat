@@ -3,7 +3,7 @@
 ; SPV_KHR_subgroup_uniform_control_flow / SubgroupUniformControlFlowKHR or
 ; SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR (CMake configure_file).
 ; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
-; Same push block, splice imports, dispatches and tile schedule as scan.spvasm.in. The splicer
+; Same push block, splice imports, dispatches and tile schedule (SpecId 3 items) as scan.spvasm.in. The splicer
 ; replaces the Import declarations of %fiat_operation (map, T -> T), %fiat_combine (T, T -> T), and
 ; %fiat_epilogue (T -> T) with the traced definitions, and removes OpCapability Linkage plus the
 ; LinkageAttributes decorations.
@@ -57,6 +57,7 @@
                OpDecorate %subgroup_id BuiltIn SubgroupId
                OpDecorate %subgroup_lane BuiltIn SubgroupLocalInvocationId
                OpDecorate %group_size SpecId 0
+               OpDecorate %items SpecId 3
                OpDecorate %element_pointer ArrayStride 4
                OpDecorate %argument_array ArrayStride 4
                OpDecorate %partials_array ArrayStride 4
@@ -111,6 +112,8 @@
 %semantics_release = OpConstant %uint 68
   %exclusive = @SCAN_EXCLUSIVE@ %bool
  %group_size = OpSpecConstant %uint 256
+      %items = OpSpecConstant %uint 16
+%items_less = OpSpecConstantOp %uint ISub %items %one
 %shared_array = OpTypeArray %@ELEMENT@ %group_size
 %shared_array_pointer = OpTypePointer Workgroup %shared_array
 %shared_element_pointer = OpTypePointer Workgroup %@ELEMENT@
@@ -293,8 +296,11 @@
 %upsweep_count_rounded = OpIAdd %uint %upsweep_count %upsweep_last_lane
 %upsweep_tiles = OpUDiv %uint %upsweep_count_rounded %group_size
 %upsweep_last_group = OpISub %uint %upsweep_groups %one
-%upsweep_tiles_rounded = OpIAdd %uint %upsweep_tiles %upsweep_last_group
-%upsweep_tiles_per_group = OpUDiv %uint %upsweep_tiles_rounded %upsweep_groups
+%upsweep_tiles_items = OpIAdd %uint %upsweep_tiles %items_less
+%upsweep_super_tiles = OpUDiv %uint %upsweep_tiles_items %items
+%upsweep_super_rounded = OpIAdd %uint %upsweep_super_tiles %upsweep_last_group
+%upsweep_super_per_group = OpUDiv %uint %upsweep_super_rounded %upsweep_groups
+%upsweep_tiles_per_group = OpIMul %uint %upsweep_super_per_group %items
 %upsweep_first_tile = OpIMul %uint %upsweep_group %upsweep_tiles_per_group
 %upsweep_after_tiles = OpIAdd %uint %upsweep_first_tile %upsweep_tiles_per_group
 %upsweep_end_tile = OpExtInst %uint %glsl UMin %upsweep_after_tiles %upsweep_tiles
@@ -439,8 +445,11 @@
 %downsweep_count_rounded = OpIAdd %uint %downsweep_count %downsweep_last_lane
 %downsweep_tiles = OpUDiv %uint %downsweep_count_rounded %group_size
 %downsweep_last_group = OpISub %uint %downsweep_groups %one
-%downsweep_tiles_rounded = OpIAdd %uint %downsweep_tiles %downsweep_last_group
-%downsweep_tiles_per_group = OpUDiv %uint %downsweep_tiles_rounded %downsweep_groups
+%downsweep_tiles_items = OpIAdd %uint %downsweep_tiles %items_less
+%downsweep_super_tiles = OpUDiv %uint %downsweep_tiles_items %items
+%downsweep_super_rounded = OpIAdd %uint %downsweep_super_tiles %downsweep_last_group
+%downsweep_super_per_group = OpUDiv %uint %downsweep_super_rounded %downsweep_groups
+%downsweep_tiles_per_group = OpIMul %uint %downsweep_super_per_group %items
 %downsweep_first_tile = OpIMul %uint %downsweep_group %downsweep_tiles_per_group
 %downsweep_after_tiles = OpIAdd %uint %downsweep_first_tile %downsweep_tiles_per_group
 %downsweep_end_tile = OpExtInst %uint %glsl UMin %downsweep_after_tiles %downsweep_tiles
