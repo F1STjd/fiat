@@ -140,6 +140,56 @@ inline constexpr auto scan_subgroup_exclusive_uint_words =
 #embed "scan_subgroup_exclusive_uint.spv"
   }));
 
+inline constexpr auto chained_scan_inclusive_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_inclusive_float.spv"
+  }));
+inline constexpr auto chained_scan_inclusive_int_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_inclusive_int.spv"
+  }));
+inline constexpr auto chained_scan_inclusive_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_inclusive_uint.spv"
+  }));
+inline constexpr auto chained_scan_exclusive_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_exclusive_float.spv"
+  }));
+inline constexpr auto chained_scan_exclusive_int_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_exclusive_int.spv"
+  }));
+inline constexpr auto chained_scan_exclusive_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_exclusive_uint.spv"
+  }));
+
+inline constexpr auto chained_scan_subgroup_inclusive_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_subgroup_inclusive_float.spv"
+  }));
+inline constexpr auto chained_scan_subgroup_inclusive_int_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_subgroup_inclusive_int.spv"
+  }));
+inline constexpr auto chained_scan_subgroup_inclusive_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_subgroup_inclusive_uint.spv"
+  }));
+inline constexpr auto chained_scan_subgroup_exclusive_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_subgroup_exclusive_float.spv"
+  }));
+inline constexpr auto chained_scan_subgroup_exclusive_int_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_subgroup_exclusive_int.spv"
+  }));
+inline constexpr auto chained_scan_subgroup_exclusive_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "chained_scan_subgroup_exclusive_uint.spv"
+  }));
+
 inline constexpr auto predicate_float_words =
   assemble_words(std::to_array<unsigned char>({
 #embed "predicate_float.spv"

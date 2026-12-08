@@ -51,6 +51,21 @@ find_program(
   REQUIRED
   HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
 
+# Test-only defaults of the chained-scan adversarial hook (SpecIds 6-8). All 0
+# disables the hook. Configure with -DFIAT_TEST_ADVERSARIAL_BLOCK_RATE=50 and
+# -DFIAT_TEST_ADVERSARIAL_MODE=1 or 2 and -DFIAT_TEST_ADVERSARIAL_REVERSE_TILES=1
+# to build adversarial chained-scan templates for scan-method stress tests; never
+# for shipped binaries.
+set(FIAT_TEST_ADVERSARIAL_BLOCK_RATE "0" CACHE STRING
+  "Test-only: default of chained-scan SpecId 6, blocked percent of tiles or groups")
+set(FIAT_TEST_ADVERSARIAL_MODE "0" CACHE STRING
+  "Test-only: default of chained-scan SpecId 7, 1 spin before publish, 2 before taking a tile id")
+set(FIAT_TEST_ADVERSARIAL_REVERSE_TILES "0" CACHE STRING
+  "Test-only: default of chained-scan SpecId 8, 1 reverses the tile id mapping")
+set(ADVERSARIAL_BLOCK_RATE "${FIAT_TEST_ADVERSARIAL_BLOCK_RATE}")
+set(ADVERSARIAL_MODE "${FIAT_TEST_ADVERSARIAL_MODE}")
+set(ADVERSARIAL_REVERSE_TILES "${FIAT_TEST_ADVERSARIAL_REVERSE_TILES}")
+
 set(FIAT_TEMPLATE_DIR "${CMAKE_CURRENT_BINARY_DIR}/templates")
 set(FIAT_TEMPLATE_OUTPUTS)
 function(fiat_add_template NAME TEMPLATE)
@@ -78,6 +93,7 @@ foreach(ELEMENT IN ITEMS float int uint)
       set(SCAN_EXCLUSIVE OpConstantFalse)
     endif()
     fiat_add_template(scan_${MODE}_${ELEMENT} scan)
+    fiat_add_template(chained_scan_${MODE}_${ELEMENT} chained_scan)
   endforeach()
 endforeach()
 
@@ -96,6 +112,7 @@ foreach(ELEMENT IN ITEMS float int uint)
       set(SCAN_EXCLUSIVE OpConstantFalse)
     endif()
     fiat_add_template(scan_subgroup_${MODE}_${ELEMENT} scan_subgroup)
+    fiat_add_template(chained_scan_subgroup_${MODE}_${ELEMENT} chained_scan_subgroup)
   endforeach()
 endforeach()
 foreach(
