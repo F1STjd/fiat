@@ -1,4 +1,4 @@
-; fiat subgroup scan template (CA4). @ELEMENT@ = float | int | uint, @SCAN_EXCLUSIVE@ = OpConstantFalse
+; fiat subgroup scan template (tiled, SpecId 3 items). @ELEMENT@ = float | int | uint, @SCAN_EXCLUSIVE@ = OpConstantFalse
 ; (inclusive) | OpConstantTrue (exclusive), @RECONVERGENCE_EXTENSION@ / @RECONVERGENCE_MODE@ =
 ; SPV_KHR_subgroup_uniform_control_flow / SubgroupUniformControlFlowKHR or
 ; SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR (CMake configure_file).

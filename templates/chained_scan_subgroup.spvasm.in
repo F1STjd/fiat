@@ -1,4 +1,4 @@
-; fiat chained subgroup scan template (CA6, Decoupled Fallback). @ELEMENT@ = float | int | uint,
+; fiat chained subgroup scan template (Decoupled Fallback). @ELEMENT@ = float | int | uint,
 ; @SCAN_EXCLUSIVE@ = OpConstantFalse (inclusive) | OpConstantTrue (exclusive) (CMake configure_file).
 ; @RECONVERGENCE_EXTENSION@ / @RECONVERGENCE_MODE@ = SPV_KHR_subgroup_uniform_control_flow /
 ; SubgroupUniformControlFlowKHR or SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR.

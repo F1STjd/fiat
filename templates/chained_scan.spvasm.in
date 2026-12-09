@@ -1,4 +1,4 @@
-; fiat chained scan template (CA6, Decoupled Fallback). @ELEMENT@ = float | int | uint,
+; fiat chained scan template (Decoupled Fallback). @ELEMENT@ = float | int | uint,
 ; @SCAN_EXCLUSIVE@ = OpConstantFalse (inclusive) | OpConstantTrue (exclusive) (CMake configure_file).
 ; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
 ; The splicer replaces the Import declarations of %fiat_operation (map, T -> T),
