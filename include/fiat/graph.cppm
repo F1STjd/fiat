@@ -221,6 +221,7 @@ export struct graph_workspace_offsets
   std::size_t table {};
   std::size_t ping_pong {};
   std::size_t scratch {};
+  std::size_t chained {};
 
   constexpr
   auto
@@ -564,7 +565,7 @@ analyze(const std::tuple<Nodes...>& all_nodes)
   analyze_dependencies(
     result, first_ports, port_counts, dispatch_counts, ports);
 
-  std::array<std::size_t, 3UZ> explicit_bytes {};
+  std::array<std::size_t, 4UZ> explicit_bytes {};
   for (const auto position : std::views::indices(port_count))
   {
     const auto& port = ports[ position ];
@@ -622,7 +623,7 @@ analyze(const std::tuple<Nodes...>& all_nodes)
     }
   }
 
-  std::array<std::array<std::size_t, 3UZ>, node_count> level_bytes {};
+  std::array<std::array<std::size_t, 4UZ>, node_count> level_bytes {};
   for (const auto node : result.topological_order)
   {
     const auto level                 = result.barrier_levels[ node ];
@@ -631,17 +632,18 @@ analyze(const std::tuple<Nodes...>& all_nodes)
       .table     = explicit_bytes[ 0UZ ] + level_bytes[ level ][ 0UZ ],
       .ping_pong = explicit_bytes[ 1UZ ] + level_bytes[ level ][ 1UZ ],
       .scratch   = explicit_bytes[ 2UZ ] + level_bytes[ level ][ 2UZ ],
+      .chained   = explicit_bytes[ 3UZ ] + level_bytes[ level ][ 3UZ ],
     };
-    for (const auto region : std::views::indices(3UZ))
+    for (const auto region : std::views::indices(4UZ))
     {
       level_bytes[ level ][ region ] += regions[ region ];
     }
   }
 
-  std::array<std::size_t, 3UZ> stage_bytes {};
+  std::array<std::size_t, 4UZ> stage_bytes {};
   for (const auto& bytes : level_bytes)
   {
-    for (const auto region : std::views::indices(3UZ))
+    for (const auto region : std::views::indices(4UZ))
     {
       stage_bytes[ region ] = std::max(stage_bytes[ region ], bytes[ region ]);
     }
@@ -650,6 +652,7 @@ analyze(const std::tuple<Nodes...>& all_nodes)
     .table_bytes     = explicit_bytes[ 0UZ ] + stage_bytes[ 0UZ ],
     .ping_pong_bytes = explicit_bytes[ 1UZ ] + stage_bytes[ 1UZ ],
     .scratch_bytes   = explicit_bytes[ 2UZ ] + stage_bytes[ 2UZ ],
+    .chained_bytes   = explicit_bytes[ 3UZ ] + stage_bytes[ 3UZ ],
   };
 
   const auto lanes = pair_ping_pong_lanes(
@@ -1085,10 +1088,11 @@ repeat(PassBuilder build_pass)
 
 export
 template<
-  std::uint32_t   Buckets,
-  std::uint32_t   Companions = 0U,
-  collective_path Path       = device_chosen_t,
-  std::uint32_t   Items      = default_items_per_invocation,
+  std::uint32_t    Buckets,
+  std::uint32_t    Companions = 0U,
+  collective_path  Path       = device_chosen_t,
+  std::uint32_t    Items      = default_items_per_invocation,
+  scan_method_path ScanMethod = device_chosen_t,
   class Key,
   class... Arguments
 >
@@ -1155,12 +1159,22 @@ stable_bucket_partition_nodes(
     .initially_available = false,
   };
   const graph_buffer<std::uint32_t> offsets {
-    .identity            = 5UZ,
-    .allocation_identity = 4UZ,
+    .identity = 5UZ,
+    .allocation_identity =
+      scan_method_of<ScanMethod> == scan_method::chained_scan ? 5UZ : 4UZ,
     .bytes               = table_bytes,
     .region              = graph_buffer_region::table,
     .initially_available = false,
   };
+
+  constexpr auto scan_node_stage = [] consteval -> auto {
+    const auto base = exclusive_scan<Items>(plus {}, 0U) | Path {};
+    if constexpr (std::same_as<ScanMethod, device_chosen_t>) { return base; }
+    else
+    {
+      return base | ScanMethod {};
+    }
+  }();
 
   if constexpr (Companions == 0U)
   {
@@ -1169,7 +1183,7 @@ stable_bucket_partition_nodes(
         tile_histogram<Buckets, Items>(key, arguments...) | Path {},
         keys_input,
         histogram),
-      make_node(exclusive_scan(plus {}, 0U) | Path {}, histogram, offsets),
+      make_node(scan_node_stage, histogram, offsets),
       make_node(
         stable_scatter<Buckets, 0U, Items>(key, arguments...) | Path {},
         keys_input,
@@ -1186,7 +1200,7 @@ stable_bucket_partition_nodes(
         tile_histogram<Buckets, Items>(key, arguments...) | Path {},
         keys_input,
         histogram),
-      make_node(exclusive_scan(plus {}, 0U) | Path {}, histogram, offsets),
+      make_node(scan_node_stage, histogram, offsets),
       make_node(
         stable_scatter<Buckets, 1U, Items>(key, arguments...) | Path {},
         keys_input,
@@ -1200,10 +1214,11 @@ stable_bucket_partition_nodes(
 
 export
 template<
-  std::uint32_t   Buckets,
-  std::uint32_t   Companions = 0U,
-  collective_path Path       = device_chosen_t,
-  std::uint32_t   Items      = default_items_per_invocation,
+  std::uint32_t    Buckets,
+  std::uint32_t    Companions = 0U,
+  collective_path  Path       = device_chosen_t,
+  std::uint32_t    Items      = default_items_per_invocation,
+  scan_method_path ScanMethod = device_chosen_t,
   class Key,
   class... Arguments
 >
@@ -1212,7 +1227,7 @@ stable_bucket_partition(std::uint32_t count, Key key, Arguments... arguments)
 {
   return std::apply(
     [](auto... nodes) -> auto { return make_graph(std::move(nodes)...); },
-    stable_bucket_partition_nodes<Buckets, Companions, Path, Items>(
+    stable_bucket_partition_nodes<Buckets, Companions, Path, Items, ScanMethod>(
       count, key, arguments...));
 }
 
