@@ -27,6 +27,32 @@ export inline constexpr std::size_t partial_scratch_bytes {
 };
 static_assert(partial_scratch_bytes == 4'104UZ, "counter + result + partials");
 
+export inline constexpr std::uint32_t chained_group_limit {65'535U};
+static_assert(
+  chained_group_limit <= 65'535U,
+  "65535 is the Vulkan minimum of maxComputeWorkGroupCount[0]");
+
+consteval
+auto
+chained_tile_limit(std::uint32_t items) -> std::size_t
+{
+  constexpr std::uint64_t element_limit {(1ULL << 31U) - 1ULL};
+  const std::uint64_t     tile_elements {256ULL * items};
+  return static_cast<std::size_t>(
+    (element_limit + tile_elements - 1ULL) / tile_elements);
+}
+
+export template<std::uint32_t Items>
+inline constexpr std::size_t chained_scratch_bytes {
+  4UZ + 8UZ * chained_tile_limit(Items),
+};
+static_assert(
+  chained_scratch_bytes<16U> == 4'194'308UZ,
+  "counter + 8 bytes per tile for 2^31 - 1 elements at tile size 4096");
+static_assert(
+  chained_scratch_bytes<8U> == 8'388'612UZ,
+  "counter + 8 bytes per tile for 2^31 - 1 elements at tile size 2048");
+
 } // namespace detail
 
 export inline constexpr std::size_t reduce_result_offset {4UZ};
@@ -45,6 +71,9 @@ export inline constexpr std::string_view scan_upsweep_entry {
 export inline constexpr std::string_view scan_downsweep_entry {
   "fiat_scan_downsweep"
 };
+export inline constexpr std::string_view chained_scan_entry {
+  "fiat_chained_scan"
+};
 export inline constexpr std::uint32_t group_size_constant_id {};
 
 export inline constexpr std::string_view predicate_entry {"fiat_predicate"};
@@ -58,9 +87,21 @@ export inline constexpr std::string_view histogram_global_entry {
 export inline constexpr std::uint32_t buckets_constant_id {1U};
 export inline constexpr std::uint32_t items_constant_id {3U};
 export inline constexpr std::uint32_t subgroup_slots_constant_id {4U};
+export inline constexpr std::uint32_t spin_limit_constant_id {5U};
 export inline constexpr std::uint32_t tile_group_size {256U};
 export inline constexpr std::uint32_t default_items_per_invocation {16U};
 export inline constexpr std::uint32_t items_per_invocation_limit {32U};
+
+namespace detail
+{
+
+export inline constexpr std::uint32_t adversarial_block_rate_constant_id {6U};
+export inline constexpr std::uint32_t adversarial_mode_constant_id {7U};
+export inline constexpr std::uint32_t adversarial_reverse_tiles_constant_id {
+  8U
+};
+
+} // namespace detail
 
 export inline constexpr std::string_view tile_histogram_entry {
   "fiat_tile_histogram"
@@ -141,33 +182,71 @@ export template<
   class Combine,
   class Identity,
   scan_mode Mode,
-  class Epilogue       = identity,
-  collective_path Path = device_chosen_t
+  class Epilogue          = identity,
+  collective_path  Path   = device_chosen_t,
+  std::uint32_t    Items  = default_items_per_invocation,
+  scan_method_path Method = device_chosen_t
 >
 struct scan_stage
 {
+  static_assert(
+    Items >= 1U && Items <= items_per_invocation_limit,
+    "fiat::scan items per invocation must be between 1 and 32");
+  static_assert(
+    !forced_chained_scan<Method> || Items >= chained_scan_minimum_items,
+    "fiat::scan_stage with a forced chained scan needs at least 16 items per "
+    "invocation");
+
   static constexpr stage_class   kind {stage_class::scan};
   static constexpr skeleton_kind skeleton {
     Mode == scan_mode::inclusive
       ? skeleton_kind::inclusive_scan
       : skeleton_kind::exclusive_scan,
   };
-  static constexpr stage_schedule schedule {.collective = collective_of<Path>};
-  static constexpr std::array     dispatches {
-    dispatch_rule {
-      .entry          = scan_upsweep_entry,
-      .extent         = dispatch_extent::grid_stride,
-      .maximum_groups = detail::partial_group_limit,
-    },
-    dispatch_rule {
-      .entry          = scan_downsweep_entry,
-      .extent         = dispatch_extent::grid_stride,
-      .maximum_groups = detail::partial_group_limit,
-    },
+  static constexpr stage_schedule schedule {
+    .group_size           = tile_group_size,
+    .items_per_invocation = Items,
+    .collective           = collective_of<Path>,
+    .scan                 = scan_method_of<Method>,
   };
+  static constexpr auto dispatches = [] consteval -> auto {
+    if constexpr (scan_method_of<Method> == scan_method::chained_scan)
+    {
+      return std::array {
+        dispatch_rule {
+          .entry          = chained_scan_entry,
+          .extent         = dispatch_extent::grid_stride,
+          .maximum_groups = detail::chained_group_limit,
+        },
+      };
+    }
+    else
+    {
+      return std::array {
+        dispatch_rule {
+          .entry          = scan_upsweep_entry,
+          .extent         = dispatch_extent::grid_stride,
+          .maximum_groups = detail::partial_group_limit,
+        },
+        dispatch_rule {
+          .entry          = scan_downsweep_entry,
+          .extent         = dispatch_extent::grid_stride,
+          .maximum_groups = detail::partial_group_limit,
+        },
+      };
+    }
+  }();
   static constexpr workspace_sizes workspace {
-    .scratch_bytes = detail::partial_scratch_bytes,
+    .scratch_bytes =
+      scan_method_of<Method> == scan_method::chained_scan
+        ? 0UZ
+        : detail::partial_scratch_bytes,
+    .chained_bytes =
+      scan_method_of<Method> == scan_method::reduce_then_scan
+        ? 0UZ
+        : detail::chained_scratch_bytes<Items>,
   };
+  static constexpr std::size_t workspace_ports {1UZ};
 
   template<std::same_as<Identity> Element>
   using ports = std::tuple<
@@ -892,10 +971,21 @@ static_assert(
   "the reduce identity has the array's element type");
 
 export
-template<class Combine, class Identity>
+template<
+  std::uint32_t Items = default_items_per_invocation,
+  class Combine,
+  class Identity
+>
 constexpr auto
-inclusive_scan(Combine, Identity identity)
-  -> scan_stage<chain<>, Combine, Identity, scan_mode::inclusive>
+inclusive_scan(Combine, Identity identity) -> scan_stage<
+  chain<>,
+  Combine,
+  Identity,
+  scan_mode::inclusive,
+  fiat::identity,
+  device_chosen_t,
+  Items
+>
 {
   static_assert(
     std::is_empty_v<Combine>,
@@ -912,10 +1002,21 @@ inclusive_scan(Combine, Identity identity)
 }
 
 export
-template<class Combine, class Identity>
+template<
+  std::uint32_t Items = default_items_per_invocation,
+  class Combine,
+  class Identity
+>
 constexpr auto
-exclusive_scan(Combine, Identity identity)
-  -> scan_stage<chain<>, Combine, Identity, scan_mode::exclusive>
+exclusive_scan(Combine, Identity identity) -> scan_stage<
+  chain<>,
+  Combine,
+  Identity,
+  scan_mode::exclusive,
+  fiat::identity,
+  device_chosen_t,
+  Items
+>
 {
   static_assert(
     std::is_empty_v<Combine>,
@@ -932,12 +1033,30 @@ exclusive_scan(Combine, Identity identity)
 }
 
 export
-template<class... Left, class Combine, class Identity, scan_mode Mode, class Path>
+template<
+  class... Left,
+  class Combine,
+  class Identity,
+  scan_mode Mode,
+  class Path,
+  std::uint32_t Items,
+  class ScanMethod
+>
 constexpr auto
 operator |(
-  transform_stage<chain<Left...>>                              left,
-  scan_stage<chain<>, Combine, Identity, Mode, identity, Path> right)
-  -> scan_stage<chain<Left...>, Combine, Identity, Mode, identity, Path>
+  transform_stage<chain<Left...>> left,
+  scan_stage<chain<>, Combine, Identity, Mode, identity, Path, Items, ScanMethod>
+    right)
+  -> scan_stage<
+    chain<Left...>,
+    Combine,
+    Identity,
+    Mode,
+    identity,
+    Path,
+    Items,
+    ScanMethod
+  >
 { return {.arguments = std::tuple_cat(right.arguments, left.arguments)}; }
 
 export
@@ -948,19 +1067,24 @@ template<
   scan_mode Mode,
   class Epilogue,
   class Path,
+  std::uint32_t Items,
+  class ScanMethod,
   class... Next
 >
 constexpr auto
 operator |(
-  scan_stage<Operation, Combine, Identity, Mode, Epilogue, Path> left,
-  transform_stage<chain<Next...>>                                right)
+  scan_stage<Operation, Combine, Identity, Mode, Epilogue, Path, Items, ScanMethod>
+                                  left,
+  transform_stage<chain<Next...>> right)
   -> scan_stage<
     Operation,
     Combine,
     Identity,
     Mode,
     typename extended_epilogue<Epilogue, Next...>::type,
-    Path
+    Path,
+    Items,
+    ScanMethod
   >
 { return {.arguments = std::tuple_cat(left.arguments, right.arguments)}; }
 
@@ -987,12 +1111,98 @@ template<
   scan_mode Mode,
   class Epilogue,
   class Existing,
-  collective_path Path
+  std::uint32_t Items,
+  class ScanMethod,
+  collective_method Path
 >
 constexpr auto
 operator |(
-  scan_stage<Operation, Combine, Identity, Mode, Epilogue, Existing> stage,
-  Path) -> scan_stage<Operation, Combine, Identity, Mode, Epilogue, Path>
+  scan_stage<
+    Operation,
+    Combine,
+    Identity,
+    Mode,
+    Epilogue,
+    Existing,
+    Items,
+    ScanMethod
+  > stage,
+  forced_path_t<Path>)
+  -> scan_stage<
+    Operation,
+    Combine,
+    Identity,
+    Mode,
+    Epilogue,
+    forced_path_t<Path>,
+    Items,
+    ScanMethod
+  >
+{ return {.arguments = std::move(stage.arguments)}; }
+
+export
+template<
+  class Operation,
+  class Combine,
+  class Identity,
+  scan_mode Mode,
+  class Epilogue,
+  class Path,
+  std::uint32_t Items,
+  class ExistingMethod,
+  scan_method NewMethod
+>
+constexpr auto
+operator |(
+  scan_stage<
+    Operation,
+    Combine,
+    Identity,
+    Mode,
+    Epilogue,
+    Path,
+    Items,
+    ExistingMethod
+  > stage,
+  forced_scan_method_t<NewMethod>)
+  -> scan_stage<
+    Operation,
+    Combine,
+    Identity,
+    Mode,
+    Epilogue,
+    Path,
+    Items,
+    forced_scan_method_t<NewMethod>
+  >
+{ return {.arguments = std::move(stage.arguments)}; }
+
+export
+template<
+  class Operation,
+  class Combine,
+  class Identity,
+  scan_mode Mode,
+  class Epilogue,
+  class Path,
+  std::uint32_t Items,
+  class ScanMethod
+>
+constexpr auto
+operator |(
+  scan_stage<Operation, Combine, Identity, Mode, Epilogue, Path, Items, ScanMethod>
+    stage,
+  device_chosen_t)
+  -> scan_stage<
+    Operation,
+    Combine,
+    Identity,
+    Mode,
+    Epilogue,
+    device_chosen_t,
+    Items,
+    device_chosen_t
+  >
 { return {.arguments = std::move(stage.arguments)}; }
 
 export
