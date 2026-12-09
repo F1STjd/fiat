@@ -76,11 +76,52 @@ template<collective_method Method>
 inline constexpr std::optional<collective_method>
   collective_of<forced_path_t<Method>> {Method};
 
+export enum class scan_method : std::uint8_t
+{
+  reduce_then_scan,
+  chained_scan,
+};
+
+export template<scan_method Method>
+struct forced_scan_method_t
+{
+  static constexpr scan_method method {Method};
+};
+
+export inline constexpr std::uint32_t chained_scan_minimum_items {16U};
+
+export template<class Method>
+concept forced_chained_scan =
+  std::same_as<Method, forced_scan_method_t<scan_method::chained_scan>>;
+
+export template<scan_method Method>
+inline constexpr forced_scan_method_t<Method> forced_scan_method {};
+
+template<class Path>
+inline constexpr bool is_scan_method_path {false};
+
+template<>
+inline constexpr bool is_scan_method_path<device_chosen_t> {true};
+
+template<scan_method Method>
+inline constexpr bool is_scan_method_path<forced_scan_method_t<Method>> {true};
+
+export template<class Path>
+concept scan_method_path = is_scan_method_path<Path>;
+
+export template<scan_method_path Path>
+inline constexpr std::optional<scan_method> scan_method_of {};
+
+template<scan_method Method>
+inline constexpr std::optional<scan_method>
+  scan_method_of<forced_scan_method_t<Method>> {Method};
+
 export struct stage_schedule
 {
   std::uint32_t                    group_size {};
   std::uint32_t                    items_per_invocation {1U};
   std::optional<collective_method> collective;
+  std::optional<scan_method>       scan;
 };
 
 export enum class skeleton_kind : std::uint8_t
@@ -114,7 +155,17 @@ auto
 supports_tiling(skeleton_kind skeleton) noexcept -> bool
 {
   return skeleton == skeleton_kind::tile_histogram ||
-         skeleton == skeleton_kind::stable_scatter;
+         skeleton == skeleton_kind::stable_scatter ||
+         skeleton == skeleton_kind::inclusive_scan ||
+         skeleton == skeleton_kind::exclusive_scan;
+}
+
+export constexpr
+auto
+supports_chained_scan(skeleton_kind skeleton) noexcept -> bool
+{
+  return skeleton == skeleton_kind::inclusive_scan ||
+         skeleton == skeleton_kind::exclusive_scan;
 }
 
 export enum class splice_point : std::uint8_t
@@ -152,12 +203,13 @@ export struct workspace_sizes
   std::size_t table_bytes {};
   std::size_t ping_pong_bytes {};
   std::size_t scratch_bytes {};
+  std::size_t chained_bytes {};
 
   [[nodiscard]]
   constexpr
   auto
-  regions() const -> std::array<std::size_t, 3UZ>
-  { return {table_bytes, ping_pong_bytes, scratch_bytes}; }
+  regions() const -> std::array<std::size_t, 4UZ>
+  { return {table_bytes, ping_pong_bytes, scratch_bytes, chained_bytes}; }
 
   [[nodiscard]]
   constexpr
@@ -166,7 +218,8 @@ export struct workspace_sizes
   {
     return std::size_t {table_bytes != 0UZ} +
            std::size_t {ping_pong_bytes != 0UZ} +
-           std::size_t {scratch_bytes != 0UZ};
+           std::size_t {scratch_bytes != 0UZ} +
+           std::size_t {chained_bytes != 0UZ};
   }
 
   constexpr
@@ -317,6 +370,17 @@ export template<class Stage>
   requires requires { Stage::workspace; }
 inline constexpr workspace_sizes workspace_of<Stage> {Stage::workspace};
 
+export template<class Stage>
+inline constexpr std::size_t workspace_port_count {
+  workspace_of<Stage>.region_count(),
+};
+
+export template<class Stage>
+  requires requires { Stage::workspace_ports; }
+inline constexpr std::size_t workspace_port_count<Stage> {
+  Stage::workspace_ports,
+};
+
 export template<class Stage, class Element>
 concept archetype_stage =
   scalar<Element> &&
@@ -344,7 +408,7 @@ export template<class Stage, class Element>
 inline constexpr dispatch_push dispatch_push_of {
   .ports = static_cast<std::uint32_t>(
     std::tuple_size_v<typename Stage::template ports<Element>> +
-    workspace_of<Stage>.region_count()),
+    workspace_port_count<Stage>),
   .arguments = static_cast<std::uint32_t>(
     std::tuple_size_v<std::remove_cvref_t<decltype(Stage::arguments)>>),
 };
@@ -376,7 +440,8 @@ element_words(
 template<
   skeleton_kind     Skeleton,
   scalar            Element,
-  collective_method Method = collective_method::workgroup
+  collective_method Method = collective_method::workgroup,
+  scan_method       Scan   = scan_method::reduce_then_scan
 >
 consteval
 auto
@@ -393,6 +458,13 @@ skeleton_words() -> std::span<const std::uint32_t>
     }
     else if constexpr (Skeleton == skeleton_kind::inclusive_scan)
     {
+      if constexpr (Scan == scan_method::chained_scan)
+      {
+        return element_words<Element>(
+          chained_scan_subgroup_inclusive_float_words,
+          chained_scan_subgroup_inclusive_int_words,
+          chained_scan_subgroup_inclusive_uint_words);
+      }
       return element_words<Element>(
         scan_subgroup_inclusive_float_words,
         scan_subgroup_inclusive_int_words,
@@ -400,6 +472,13 @@ skeleton_words() -> std::span<const std::uint32_t>
     }
     else if constexpr (Skeleton == skeleton_kind::exclusive_scan)
     {
+      if constexpr (Scan == scan_method::chained_scan)
+      {
+        return element_words<Element>(
+          chained_scan_subgroup_exclusive_float_words,
+          chained_scan_subgroup_exclusive_int_words,
+          chained_scan_subgroup_exclusive_uint_words);
+      }
       return element_words<Element>(
         scan_subgroup_exclusive_float_words,
         scan_subgroup_exclusive_int_words,
@@ -443,6 +522,13 @@ skeleton_words() -> std::span<const std::uint32_t>
   }
   else if constexpr (Skeleton == skeleton_kind::inclusive_scan)
   {
+    if constexpr (Scan == scan_method::chained_scan)
+    {
+      return element_words<Element>(
+        chained_scan_inclusive_float_words,
+        chained_scan_inclusive_int_words,
+        chained_scan_inclusive_uint_words);
+    }
     return element_words<Element>(
       scan_inclusive_float_words,
       scan_inclusive_int_words,
@@ -450,6 +536,13 @@ skeleton_words() -> std::span<const std::uint32_t>
   }
   else if constexpr (Skeleton == skeleton_kind::exclusive_scan)
   {
+    if constexpr (Scan == scan_method::chained_scan)
+    {
+      return element_words<Element>(
+        chained_scan_exclusive_float_words,
+        chained_scan_exclusive_int_words,
+        chained_scan_exclusive_uint_words);
+    }
     return element_words<Element>(
       scan_exclusive_float_words,
       scan_exclusive_int_words,
@@ -572,6 +665,7 @@ template<
   scalar Element,
   class Stage,
   collective_method Method,
+  scan_method       Scan,
   std::size_t... Positions
 >
 constexpr
@@ -596,33 +690,39 @@ stage_module(std::index_sequence<Positions...>) -> std::vector<std::uint32_t>
     }...,
   };
   return splice<Element>(
-    skeleton_words<Stage::skeleton, Element, Method>(), traces);
+    skeleton_words<Stage::skeleton, Element, Method, Scan>(), traces);
 }
 
 export template<
   scalar                   Element,
   archetype_stage<Element> Stage,
   collective_method        Method =
-    Stage::schedule.collective.value_or(collective_method::workgroup)
+    Stage::schedule.collective.value_or(collective_method::workgroup),
+  scan_method Scan = Stage::schedule.scan.value_or(scan_method::reduce_then_scan)
 >
 inline constexpr std::size_t stage_word_count =
-  stage_module<Element, Stage, Method>(splice_positions<Stage> {}).size();
+  stage_module<Element, Stage, Method, Scan>(splice_positions<Stage> {}).size();
 
 export
 template<
   scalar                   Element,
   archetype_stage<Element> Stage,
   collective_method        Method = Stage::schedule.collective.value_or(
-    collective_method::workgroup)
+    collective_method::workgroup),
+  scan_method Scan = Stage::schedule.scan.value_or(scan_method::reduce_then_scan)
 >
 consteval auto
 compile(const Stage&)
-  -> std::array<std::uint32_t, stage_word_count<Element, Stage, Method>>
+  -> std::array<std::uint32_t, stage_word_count<Element, Stage, Method, Scan>>
 {
   static_assert(
     Method == collective_method::workgroup ||
       supports_subgroup_collective(Stage::skeleton),
     "this fiat stage has no subgroup collective variant");
+  static_assert(
+    Scan == scan_method::reduce_then_scan ||
+      supports_chained_scan(Stage::skeleton),
+    "this fiat stage has no chained scan variant");
   static_assert(
     Stage::schedule.group_size == 0U ||
       std::has_single_bit(Stage::schedule.group_size),
@@ -647,8 +747,9 @@ compile(const Stage&)
     dispatch_push_of<Stage, Element>.size() <= skeleton_push_bytes,
     "fiat stage ports and arguments must fit the 128-byte skeleton push block");
   const std::vector<std::uint32_t> words =
-    stage_module<Element, Stage, Method>(splice_positions<Stage> {});
-  std::array<std::uint32_t, stage_word_count<Element, Stage, Method>> result {};
+    stage_module<Element, Stage, Method, Scan>(splice_positions<Stage> {});
+  std::array<std::uint32_t, stage_word_count<Element, Stage, Method, Scan>>
+    result {};
   std::ranges::copy(words, result.begin());
   return result;
 }
