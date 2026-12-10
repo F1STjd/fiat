@@ -37,6 +37,7 @@ export enum class opcode : std::uint16_t
   access_chain        = 65,
   decorate            = 71,
   member_decorate     = 72,
+  composite_construct = 80,
   composite_extract   = 81,
   uconvert            = 113,
   convert_u_to_ptr    = 120,
@@ -85,7 +86,7 @@ export enum class opcode : std::uint16_t
 export enum class glsl_std_450 : std::uint32_t
 {
   fabs = 4,
-  sabs = 4,
+  sabs = 5,
   fmin = 37,
   umin = 38,
   smin = 39,
@@ -98,6 +99,7 @@ export enum class capability : std::uint32_t
 {
   shader                            = 1,
   linkage                           = 5,
+  float64                           = 10,
   int64                             = 11,
   physical_storage_buffer_addresses = 5'347,
 };
