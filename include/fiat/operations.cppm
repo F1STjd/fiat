@@ -100,20 +100,31 @@ export struct identity
 export template<std::uint32_t Bits>
 struct digit
 {
-  static_assert(Bits < 32U, "fiat::digit bits must be less than 32");
+  static_assert(
+    Bits >= 1U && Bits < 32U, "fiat::digit bits must be inside [1, 32)");
   static constexpr std::uint32_t bits {Bits};
   static constexpr std::uint32_t mask {
-    static_cast<std::uint32_t>((1ULL << Bits) - 1ULL),
+    std::uint32_t {(1ULL << Bits) - 1ULL},
   };
 
   using argument_tuple = std::tuple<std::uint32_t>;
 
+  template<unsigned_scalar Key>
   constexpr
   auto
-  operator ()(
-    const value<std::uint32_t>& key, const value<std::uint32_t>& shift)
+  operator ()(const value<Key>& key, const value<std::uint32_t>& shift) const
     -> value<std::uint32_t>
-  { return (key >> shift) & mask; }
+  {
+    if constexpr (std::same_as<Key, std::uint32_t>)
+    {
+      return (key >> shift) & mask;
+    }
+    else
+    {
+      return static_cast<value<std::uint32_t>>(
+        (key >> shift) & std::uint64_t {mask});
+    }
+  }
 };
 
 export struct greater

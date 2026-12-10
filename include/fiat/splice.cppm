@@ -45,20 +45,21 @@ auto
 declares_element(std::span<const std::uint32_t> item, std::uint32_t type_id)
   -> bool
 {
-  if constexpr (std::same_as<Element, float>)
+  constexpr auto properties = properties_of(kind_of<Element>);
+  if constexpr (properties.floating)
   {
     return opcode_of(item.front()) ==
              std::to_underlying(spirv::opcode::type_float) &&
            item[ 1 ] == type_id &&
-           item[ 2 ] == 32U;
+           item[ 2 ] == properties.bits;
   }
   else
   {
     return opcode_of(item.front()) ==
              std::to_underlying(spirv::opcode::type_int) &&
            item[ 1 ] == type_id &&
-           item[ 2 ] == 32U &&
-           item[ 3 ] == (std::same_as<Element, std::int32_t> ? 1U : 0U);
+           item[ 2 ] == properties.bits &&
+           item[ 3 ] == (properties.signed_integer ? 1U : 0U);
   }
 }
 
@@ -95,6 +96,14 @@ splice(
   {
     splice_error("template has no 32-bit unsigned integer type");
   }
+
+  const auto uint_2_type = std::ranges::find_if(
+    items, [ & ](std::span<const std::uint32_t> item) -> bool {
+      return opcode_of(item.front()) ==
+               std::to_underlying(spirv::opcode::type_vector) &&
+             item[ 2 ] == (*uint_type)[ 1 ] &&
+             item[ 3 ] == 2U;
+    });
 
   const auto uint_pointer = std::ranges::find_if(
     items, [ & ](std::span<const std::uint32_t> item) -> bool {
@@ -216,6 +225,7 @@ splice(
       .offset        = first_offset,
       .element       = kind_of<Element>,
       .uint_type     = (*uint_type)[ 1 ],
+      .uint_2_type   = uint_2_type == items.end() ? 0U : (*uint_2_type)[ 1 ],
       .uint_pointer  = (*uint_pointer)[ 1 ],
       .push          = (*push_variable)[ 2 ],
       .element_pointer =
@@ -234,6 +244,20 @@ splice(
   {
     layouts.push_back(layout_of(entry, offset));
     offset = label_id(layouts.back(), entry.instructions);
+  }
+  if (
+    std::ranges::any_of(
+      traces,
+      [](const detail::symbol_trace& entry) -> bool {
+        return std::ranges::any_of(
+          entry.instructions, [](const instruction& item) -> bool {
+            return item.code == operation::argument_pack;
+          });
+      }) &&
+    uint_2_type == items.end())
+  {
+    splice_error(
+      "template has no 2-component uint vector type for 64-bit arguments");
   }
   if (!std::ranges::any_of(
         items, [ & ](std::span<const std::uint32_t> item) -> bool {

@@ -9,21 +9,138 @@ export template<class Type>
 concept scalar =
   std::same_as<Type, float> ||
   std::same_as<Type, std::int32_t> ||
-  std::same_as<Type, std::uint32_t>;
+  std::same_as<Type, std::uint32_t> ||
+  std::same_as<Type, double> ||
+  std::same_as<Type, std::int64_t> ||
+  std::same_as<Type, std::uint64_t>;
+
+export template<class Type>
+concept unsigned_scalar =
+  std::same_as<Type, std::uint32_t> || std::same_as<Type, std::uint64_t>;
 
 export enum class scalar_kind : std::uint8_t
 {
   float32,
   int32,
   uint32,
+  float64,
+  int64,
+  uint64,
 };
+
+export struct scalar_properties
+{
+  scalar_kind      kind {};
+  std::string_view name {};
+  std::string_view template_name {};
+  std::uint32_t    bits {};
+  std::size_t      bytes {};
+  std::size_t      words {};
+  bool             floating {};
+  bool             signed_integer {};
+};
+
+export constexpr
+auto
+properties_of(scalar_kind kind) noexcept -> scalar_properties
+{
+  constexpr std::array table {
+    scalar_properties {
+      .kind           = scalar_kind::float32,
+      .name           = "float",
+      .template_name  = "float",
+      .bits           = 32U,
+      .bytes          = 4UZ,
+      .words          = 1UZ,
+      .floating       = true,
+      .signed_integer = false,
+    },
+    scalar_properties {
+      .kind           = scalar_kind::int32,
+      .name           = "std::int32_t",
+      .template_name  = "int",
+      .bits           = 32U,
+      .bytes          = 4UZ,
+      .words          = 1UZ,
+      .floating       = false,
+      .signed_integer = true,
+    },
+    scalar_properties {
+      .kind           = scalar_kind::uint32,
+      .name           = "std::uint32_t",
+      .template_name  = "uint",
+      .bits           = 32U,
+      .bytes          = 4UZ,
+      .words          = 1UZ,
+      .floating       = false,
+      .signed_integer = false,
+    },
+    scalar_properties {
+      .kind           = scalar_kind::float64,
+      .name           = "double",
+      .template_name  = "double",
+      .bits           = 64U,
+      .bytes          = 8UZ,
+      .words          = 2UZ,
+      .floating       = true,
+      .signed_integer = false,
+    },
+    scalar_properties {
+      .kind           = scalar_kind::int64,
+      .name           = "std::int64_t",
+      .template_name  = "int64",
+      .bits           = 64U,
+      .bytes          = 8UZ,
+      .words          = 2UZ,
+      .floating       = false,
+      .signed_integer = true,
+    },
+    scalar_properties {
+      .kind           = scalar_kind::uint64,
+      .name           = "std::uint64_t",
+      .template_name  = "uint64",
+      .bits           = 64U,
+      .bytes          = 8UZ,
+      .words          = 2UZ,
+      .floating       = false,
+      .signed_integer = false,
+    },
+  };
+  return table[ std::to_underlying(kind) ];
+}
 
 export template<scalar Type>
 inline constexpr scalar_kind kind_of =
-  std::same_as<Type, float> ? scalar_kind::float32
-  : std::same_as<Type, std::int32_t>
-    ? scalar_kind::int32
-    : scalar_kind::uint32;
+  std::same_as<Type, float>           ? scalar_kind::float32
+  : std::same_as<Type, std::int32_t>  ? scalar_kind::int32
+  : std::same_as<Type, std::uint32_t> ? scalar_kind::uint32
+  : std::same_as<Type, double>        ? scalar_kind::float64
+  : std::same_as<Type, std::int64_t>
+    ? scalar_kind::int64
+    : scalar_kind::uint64;
+
+export template<scalar Type>
+inline constexpr std::size_t word_count_of = properties_of(kind_of<Type>).words;
+
+template<class Type>
+consteval
+auto
+scalar_word_count() noexcept -> std::size_t
+{
+  if constexpr (scalar<Type>) { return properties_of(kind_of<Type>).words; }
+  else
+  {
+    return 0UZ;
+  }
+}
+
+export template<class Tuple>
+inline constexpr std::size_t argument_words {0UZ};
+
+export template<class... Arguments>
+inline constexpr std::size_t argument_words<std::tuple<Arguments...>> {
+  (0UZ + ... + scalar_word_count<Arguments>()),
+};
 
 export enum class operation : std::uint8_t
 {
@@ -44,8 +161,10 @@ export enum class operation : std::uint8_t
   result,
   argument_address,
   argument_load,
+  argument_pack,
   argument_cast,
   uniform_load,
+  convert_unsigned,
 };
 
 enum class comparison : std::uint32_t
@@ -69,7 +188,7 @@ export struct instruction
   std::uint32_t result {};
   std::uint32_t left {};
   std::uint32_t right {};
-  std::uint32_t literal {};
+  std::uint64_t literal {};
 };
 
 namespace detail
@@ -87,20 +206,31 @@ public:
   constexpr
   auto
   emit_parameter(scalar_kind kind) -> std::uint32_t
-  { return push(operation::parameter, kind, 0U, 0U, 0U); }
+  { return push(operation::parameter, kind, 0U, 0U, 0ULL); }
 
   constexpr
   auto
   emit_argument(scalar_kind kind, std::uint32_t slot) -> std::uint32_t
   {
-    const auto member = emit_constant(scalar_kind::uint32, argument_member_);
-    const auto index  = emit_constant(scalar_kind::uint32, slot);
-    const auto address =
-      push(operation::argument_address, scalar_kind::uint32, member, index, 0U);
-    const auto bits =
-      push(operation::argument_load, scalar_kind::uint32, address, 0U, 0U);
-    if (kind == scalar_kind::uint32) { return bits; }
-    return push(operation::argument_cast, kind, bits, 0U, 0U);
+    const auto member    = emit_constant(scalar_kind::uint32, argument_member_);
+    const auto low_index = emit_constant(scalar_kind::uint32, slot);
+    const auto low_address = push(
+      operation::argument_address, scalar_kind::uint32, member, low_index, 0ULL);
+    const auto low_bits = push(
+      operation::argument_load, scalar_kind::uint32, low_address, 0U, 0ULL);
+    if (properties_of(kind).words == 1UZ)
+    {
+      if (kind == scalar_kind::uint32) { return low_bits; }
+      return push(operation::argument_cast, kind, low_bits, 0U, 0ULL);
+    }
+    const auto high_index   = emit_constant(scalar_kind::uint32, slot + 1U);
+    const auto high_address = push(
+      operation::argument_address, scalar_kind::uint32, member, high_index, 0LL);
+    const auto high_bits = push(
+      operation::argument_load, scalar_kind::uint32, high_address, 0U, 0ULL);
+    const auto pair =
+      push(operation::argument_pack, kind, low_bits, high_bits, 0ULL);
+    return push(operation::argument_cast, kind, pair, 0U, 0ULL);
   }
 
   constexpr
@@ -109,12 +239,12 @@ public:
   {
     const auto member  = emit_constant(scalar_kind::uint32, port_member);
     next_id_          += 2U;
-    return push(operation::uniform_load, kind, member, 0U, 0U);
+    return push(operation::uniform_load, kind, member, 0U, 0ULL);
   }
 
   constexpr
   auto
-  emit_constant(scalar_kind kind, std::uint32_t literal) -> std::uint32_t
+  emit_constant(scalar_kind kind, std::uint64_t literal) -> std::uint32_t
   {
     const auto found = std::ranges::find_if(
       instructions_, [ & ](const instruction& item) -> bool {
@@ -130,14 +260,14 @@ public:
   auto
   emit_unary(operation code, scalar_kind kind, std::uint32_t operand)
     -> std::uint32_t
-  { return push(code, kind, operand, 0U, 0U); }
+  { return push(code, kind, operand, 0U, 0ULL); }
 
   constexpr
   auto
   emit_binary(
     operation code, scalar_kind kind, std::uint32_t left, std::uint32_t right)
     -> std::uint32_t
-  { return push(code, kind, left, right, 0U); }
+  { return push(code, kind, left, right, 0ULL); }
 
   constexpr
   auto
@@ -170,7 +300,7 @@ public:
       .result  = 0U,
       .left    = operand,
       .right   = 0U,
-      .literal = 0U,
+      .literal = 0ULL,
     });
   }
 
@@ -188,7 +318,7 @@ private:
     scalar_kind   kind,
     std::uint32_t left,
     std::uint32_t right,
-    std::uint32_t literal) -> std::uint32_t
+    std::uint64_t literal) -> std::uint32_t
   {
     const std::uint32_t result = next_id_++;
     instructions_.push_back({
@@ -264,6 +394,10 @@ public:
   operator bool() const = delete(
     "a GPU value has no host truth value; branches arrive in the future");
 
+  explicit constexpr
+  operator value<std::uint32_t>() const
+    requires std::same_as<Type, std::uint64_t>;
+
   template<operand_for<Type> Right>
   constexpr
   auto
@@ -310,10 +444,10 @@ void
 literal_out_of_range([[maybe_unused]] std::string_view reason)
 {}
 
-template<std::integral Literal>
+template<class Target, std::integral Literal>
 constexpr
 auto
-exact_in_float(Literal literal) -> bool
+exact_in_floating_point(Literal literal) -> bool
 {
   const auto magnitude = [ & ] -> std::uint64_t {
     if constexpr (std::signed_integral<Literal>)
@@ -325,9 +459,9 @@ exact_in_float(Literal literal) -> bool
     }
     return static_cast<std::uint64_t>(literal);
   }();
-  return magnitude == 0U ||
+  return magnitude == 0ULL ||
          std::bit_width(magnitude) - std::countr_zero(magnitude) <=
-           std::numeric_limits<float>::digits;
+           std::numeric_limits<Target>::digits;
 }
 
 template<class Type, class Literal>
@@ -344,16 +478,19 @@ to_scalar(Literal literal) -> Type
   }
   if constexpr (std::integral<Type> && std::integral<Literal>)
   {
-    if (!std::in_range<Type>(+literal))
+    if (!std::in_range<Type>(literal))
     {
       literal_out_of_range("literal does not fit the element_type");
     }
   }
-  if constexpr (std::same_as<Type, float> && std::integral<Literal>)
+  if constexpr (
+    (std::same_as<Type, float> || std::same_as<Type, double>) &&
+    std::integral<Literal>)
   {
-    if (!exact_in_float(literal))
+    if (!exact_in_floating_point<Type>(literal))
     {
-      literal_out_of_range("integer literal loses precision as float");
+      literal_out_of_range(
+        "integer literal loses precision as floating-point fiat scalar");
     }
   }
   if constexpr (std::same_as<Type, Literal>) { return literal; }
@@ -369,11 +506,28 @@ auto
 operand_id(detail::recorder& target, const Operand& operand) -> std::uint32_t
 {
   if constexpr (std::same_as<Operand, value<Type>>) { return operand.id(); }
+  else if constexpr (sizeof(Type) == sizeof(std::uint64_t))
+  {
+    return target.emit_constant(
+      kind_of<Type>, std::bit_cast<std::uint64_t>(to_scalar<Type>(operand)));
+  }
   else
   {
     return target.emit_constant(
       kind_of<Type>, std::bit_cast<std::uint32_t>(to_scalar<Type>(operand)));
   }
+}
+
+template<traced_type Type>
+constexpr
+value<Type>::
+operator value<std::uint32_t>() const
+  requires std::same_as<Type, std::uint64_t>
+{
+  return value<std::uint32_t> {
+    recorder_,
+    recorder_.emit_unary(operation::convert_unsigned, scalar_kind::uint32, id_),
+  };
 }
 
 template<scalar Type, class Left, class Right>
@@ -445,36 +599,45 @@ operator /(const Left& left, const value<Type>& right) -> value<Type>
 { return combine<Type>(operation::divide, left, right); }
 
 export
-template<scalar Type, operand_for<Type> Right>
-  requires std::same_as<Type, std::uint32_t>
+template<unsigned_scalar Type, operand_for<Type> Right>
 constexpr auto
 operator >>(const value<Type>& left, const Right& right) -> value<Type>
 { return combine<Type>(operation::shift_right, left, right); }
 
 export
-template<scalar Type, literal_for<Type> Left>
-  requires std::same_as<Type, std::uint32_t>
+template<unsigned_scalar Type, literal_for<Type> Left>
 constexpr auto
 operator >>(const Left& left, const value<Type>& right) -> value<Type>
 { return combine<Type>(operation::shift_right, left, right); }
 
+export constexpr
+auto
+operator >>(const value<std::uint64_t>& left, const value<std::uint32_t>& right)
+  -> value<std::uint64_t>
+{
+  detail::recorder& target = left.target();
+  return value<std::uint64_t> {
+    target,
+    target.emit_binary(
+      operation::shift_right, scalar_kind::uint64, left.id(), right.id()),
+  };
+}
+
 export
-template<scalar Type, operand_for<Type> Right>
-  requires std::same_as<Type, std::uint32_t>
+template<unsigned_scalar Type, operand_for<Type> Right>
 constexpr auto
 operator &(const value<Type>& left, const Right& right) -> value<Type>
 { return combine<Type>(operation::bitwise_and, left, right); }
 
 export
-template<scalar Type, literal_for<Type> Left>
-  requires std::same_as<Type, std::uint32_t>
+template<unsigned_scalar Type, literal_for<Type> Left>
 constexpr auto
 operator &(const Left& left, const value<Type>& right) -> value<Type>
 { return combine<Type>(operation::bitwise_and, left, right); }
 
 export
 template<scalar Type>
-  requires (!std::same_as<Type, std::uint32_t>)
+  requires (!unsigned_scalar<Type>)
 constexpr auto
 operator -(const value<Type>& operand) -> value<Type>
 {
@@ -487,7 +650,7 @@ operator -(const value<Type>& operand) -> value<Type>
 
 export
 template<scalar Type>
-  requires (!std::same_as<Type, std::uint32_t>)
+  requires (!unsigned_scalar<Type>)
 constexpr auto
 abs(const value<Type>& operand) -> value<Type>
 {
@@ -499,10 +662,11 @@ abs(const value<Type>& operand) -> value<Type>
 }
 
 export
+template<unsigned_scalar Type>
 auto
-abs(const value<std::uint32_t>&) -> value<std::uint32_t> = delete(
-  "abs on std::uint32_t has no SPIR-V GLSL.std.450 opcode; unsigned abs is the "
-  "identity - pass the value through");
+abs(const value<Type>&) -> value<Type> = delete(
+  "abs on an unsigned scalar has no SPIR-V GLSL.std.450 opcode; unsigned abs "
+  "is the identity - pass the value through");
 
 export
 template<scalar Type, operand_for<Type> Right>
@@ -613,9 +777,10 @@ select(
 { return choose<Type>(condition, if_true, if_false); }
 
 export
+template<unsigned_scalar Type>
 auto
-operator -(const value<std::uint32_t>&) -> value<std::uint32_t> = delete(
-  "unary minus on std::uint32_t has no SPIR-V opcode; subtract from 0U "
+operator -(const value<Type>&) -> value<Type> = delete(
+  "unary minus on an unsigned scalar has no SPIR-V opcode; subtract from 0 "
   "instead");
 
 } // namespace fiat

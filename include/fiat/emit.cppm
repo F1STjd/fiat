@@ -137,6 +137,32 @@ concept traceable_predicate =
   scalar<Element> &&
   predicate_arguments<Predicate, Element, typename arguments_of<Predicate>::type>;
 
+export template<class Key, class Element, class... Arguments>
+concept traceable_key_call =
+  unsigned_scalar<Element> &&
+  std::is_empty_v<Key> &&
+  std::default_initializable<Key> &&
+  ((std::same_as<Arguments, Element> ||
+     std::same_as<Arguments, std::uint32_t>) &&
+    ...) &&
+  std::invocable<Key, const value<Element>&, const value<Arguments>&...> &&
+  std::same_as<
+    std::invoke_result_t<Key, const value<Element>&, const value<Arguments>&...>,
+    value<std::uint32_t>
+  >;
+
+template<class Key, class Element, class Arguments>
+inline constexpr bool key_arguments {false};
+
+template<class Key, class Element, class... Arguments>
+inline constexpr bool key_arguments<Key, Element, std::tuple<Arguments...>> =
+  traceable_key_call<Key, Element, Arguments...>;
+
+export template<class Key, class Element>
+concept traceable_key =
+  unsigned_scalar<Element> &&
+  key_arguments<Key, Element, typename arguments_of<Key>::type>;
+
 export template<class Operation, class Element>
 concept combinable =
   scalar<Element> &&
@@ -147,6 +173,24 @@ concept combinable =
     std::invoke_result_t<Operation, value<Element>, value<Element>>,
     value<Element>
   >;
+
+namespace detail
+{
+
+template<class... Arguments>
+consteval
+auto
+argument_offsets() -> std::array<std::size_t, sizeof...(Arguments)>
+{
+  constexpr std::array<std::size_t, sizeof...(Arguments)> widths {
+    word_count_of<Arguments>...,
+  };
+  std::array<std::size_t, sizeof...(Arguments)> offsets {};
+  std::exclusive_scan(widths.begin(), widths.end(), offsets.begin(), 0UZ);
+  return offsets;
+}
+
+} // namespace detail
 
 template<
   class Operation,
@@ -164,11 +208,13 @@ trace_call(
   std::index_sequence<Indices...>)
 {
   [[maybe_unused]]
+  constexpr auto offsets = detail::argument_offsets<Arguments...>();
+  [[maybe_unused]]
   const std::tuple<value<Arguments>...> arguments {
     value<Arguments> {
       target,
       target.emit_argument(
-        kind_of<Arguments>, static_cast<std::uint32_t>(FirstSlot + Indices)),
+        kind_of<Arguments>, std::uint32_t {FirstSlot + offsets[ Indices ]}),
     }...,
   };
   if constexpr (
@@ -201,11 +247,12 @@ trace_uniform_call(
   std::index_sequence<Slots...>)
 {
   [[maybe_unused]]
+  constexpr auto offsets = detail::argument_offsets<Arguments...>();
+  [[maybe_unused]]
   const std::tuple<value<Arguments>...> arguments {
     value<Arguments> {
       target,
-      target.emit_argument(
-        kind_of<Arguments>, static_cast<std::uint32_t>(Slots)),
+      target.emit_argument(kind_of<Arguments>, std::uint32_t {offsets[ Slots ]}),
     }...,
   };
 
@@ -241,11 +288,13 @@ trace_predicate_call(
   std::index_sequence<Indices...>) -> value<bool>
 {
   [[maybe_unused]]
+  constexpr auto offsets = detail::argument_offsets<Arguments...>();
+  [[maybe_unused]]
   const std::tuple<value<Arguments>...> arguments {
     value<Arguments> {
       target,
       target.emit_argument(
-        kind_of<Arguments>, std::uint32_t {FirstSlot + Indices}),
+        kind_of<Arguments>, std::uint32_t {FirstSlot + offsets[ Indices ]}),
     }...,
   };
   return Predicate {}(parameter, std::get<Indices>(arguments)...);
@@ -365,28 +414,82 @@ trace_with_uniform() -> std::vector<instruction>
   return std::move(target).instructions();
 }
 
+template<
+  class Key,
+  std::size_t     FirstSlot,
+  unsigned_scalar Element,
+  class... Arguments,
+  std::size_t... Indices
+>
+constexpr
+auto
+trace_key_call(
+  [[maybe_unused]] recorder& target,
+  const value<Element>&      parameter,
+  std::type_identity<std::tuple<Arguments...>>,
+  std::index_sequence<Indices...>) -> value<std::uint32_t>
+{
+  [[maybe_unused]]
+  constexpr auto offsets = argument_offsets<Arguments...>();
+  [[maybe_unused]]
+  const std::tuple<value<Arguments>...> arguments {
+    value<Arguments> {
+      target,
+      target.emit_argument(
+        kind_of<Arguments>, std::uint32_t {FirstSlot + offsets[ Indices ]}),
+    }...,
+  };
+  return Key {}(parameter, std::get<Indices>(arguments)...);
+}
+
+template<
+  unsigned_scalar Element,
+  class Key,
+  std::size_t   FirstSlot,
+  std::uint32_t ArgumentMember
+>
+  requires traceable_key<Key, Element>
+constexpr
+auto
+trace_key() -> std::vector<instruction>
+{
+  using argument_tuple = typename arguments_of<Key>::type;
+
+  recorder             target {ArgumentMember};
+  const value<Element> parameter {
+    target, target.emit_parameter(kind_of<Element>)
+  };
+  const value<std::uint32_t> bucket = trace_key_call<Key, FirstSlot>(
+    target,
+    parameter,
+    std::type_identity<argument_tuple> {},
+    std::make_index_sequence<std::tuple_size_v<argument_tuple>> {});
+  target.emit_result(scalar_kind::uint32, bucket.id());
+  return std::move(target).instructions();
+}
+
 export constexpr
 auto
 opcode_for(operation code, scalar_kind kind) -> spirv::opcode
 {
-  const bool floating = kind == scalar_kind::float32;
+  const auto properties = properties_of(kind);
   switch (code)
   {
   case operation::add :
-    return floating ? spirv::opcode::fadd : spirv::opcode::iadd;
+    return properties.floating ? spirv::opcode::fadd : spirv::opcode::iadd;
   case operation::subtract :
-    return floating ? spirv::opcode::fsub : spirv::opcode::isub;
+    return properties.floating ? spirv::opcode::fsub : spirv::opcode::isub;
   case operation::multiply :
-    return floating ? spirv::opcode::fmul : spirv::opcode::imul;
+    return properties.floating ? spirv::opcode::fmul : spirv::opcode::imul;
   case operation::divide :
   {
-    if (floating) { return spirv::opcode::fdiv; }
-    return kind == scalar_kind::int32 ? spirv::opcode::sdiv : spirv::opcode::udiv;
+    if (properties.floating) { return spirv::opcode::fdiv; }
+    return properties.signed_integer ? spirv::opcode::sdiv : spirv::opcode::udiv;
   }
   case operation::shift_right : return spirv::opcode::shift_right_logical;
   case operation::bitwise_and : return spirv::opcode::bitwise_and;
   case operation::negate :
-    return floating ? spirv::opcode::fnegate : spirv::opcode::snegate;
+    return properties.floating ? spirv::opcode::fnegate : spirv::opcode::snegate;
   case operation::minimum          :
   case operation::maximum          :
   case operation::abs              :
@@ -397,8 +500,10 @@ opcode_for(operation code, scalar_kind kind) -> spirv::opcode
   case operation::result           :
   case operation::argument_address :
   case operation::argument_load    :
+  case operation::argument_pack    :
   case operation::argument_cast    :
-  case operation::uniform_load     : break;
+  case operation::uniform_load     :
+  case operation::convert_unsigned : break;
   }
   std::unreachable();
 }
@@ -418,7 +523,10 @@ comparison_opcode(std::uint32_t relation, scalar_kind kind) -> spirv::opcode
     std::array {ford_equal, iequal, iequal},
     std::array {funord_not_equal, inot_equal, inot_equal},
   };
-  return opcodes[ relation ][ std::to_underlying(kind) ];
+  const auto        properties = properties_of(kind);
+  const std::size_t category =
+    properties.floating ? 0UZ : (properties.signed_integer ? 1UZ : 2UZ);
+  return opcodes[ relation ][ category ];
 }
 
 struct function_layout
@@ -430,6 +538,7 @@ struct function_layout
   std::uint32_t offset {};
   scalar_kind   element {};
   std::uint32_t uint_type {};
+  std::uint32_t uint_2_type {};
   std::uint32_t uint_pointer {};
   std::uint32_t push {};
   std::uint32_t element_pointer {};
@@ -474,13 +583,29 @@ emit_constants(
   {
     if (item.code == operation::constant)
     {
-      out.emit(
-        spirv::opcode::constant,
-        {
-          constant_type(layout, item.kind),
-          module_id(layout, item.result),
-          item.literal,
-        });
+      if (properties_of(item.kind).words == 2UZ)
+      {
+        const auto low  = static_cast<std::uint32_t>(item.literal);
+        const auto high = static_cast<std::uint32_t>(item.literal >> 32U);
+        out.emit(
+          spirv::opcode::constant,
+          {
+            constant_type(layout, item.kind),
+            module_id(layout, item.result),
+            low,
+            high,
+          });
+      }
+      else
+      {
+        out.emit(
+          spirv::opcode::constant,
+          {
+            constant_type(layout, item.kind),
+            module_id(layout, item.result),
+            static_cast<std::uint32_t>(item.literal),
+          });
+      }
     }
   }
 }
@@ -527,7 +652,7 @@ emit_definition(
       out.emit(
         detail::opcode_for(item.code, item.kind),
         {
-          layout.type,
+          constant_type(layout, item.kind),
           module_id(layout, item.result),
           module_id(layout, item.left),
           module_id(layout, item.right),
@@ -539,7 +664,7 @@ emit_definition(
       out.emit(
         detail::opcode_for(item.code, item.kind),
         {
-          layout.type,
+          constant_type(layout, item.kind),
           module_id(layout, item.result),
           module_id(layout, item.left),
         });
@@ -547,17 +672,12 @@ emit_definition(
     }
     case operation::minimum :
     {
-      const auto instruction = [ & ] -> spirv::glsl_std_450 {
-        if (item.kind == scalar_kind::float32)
-        {
-          return spirv::glsl_std_450::fmin;
-        }
-        if (item.kind == scalar_kind::int32)
-        {
-          return spirv::glsl_std_450::smin;
-        }
-        return spirv::glsl_std_450::umin;
-      }();
+      const auto properties = properties_of(item.kind);
+      const auto instruction =
+        properties.floating ? spirv::glsl_std_450::fmin
+        : properties.signed_integer
+          ? spirv::glsl_std_450::smin
+          : spirv::glsl_std_450::umin;
       out.emit(
         spirv::opcode::ext_inst,
         {
@@ -572,17 +692,12 @@ emit_definition(
     }
     case operation::maximum :
     {
-      const auto instruction = [ & ] -> spirv::glsl_std_450 {
-        if (item.kind == scalar_kind::float32)
-        {
-          return spirv::glsl_std_450::fmax;
-        }
-        if (item.kind == scalar_kind::int32)
-        {
-          return spirv::glsl_std_450::smax;
-        }
-        return spirv::glsl_std_450::umax;
-      }();
+      const auto properties = properties_of(item.kind);
+      const auto instruction =
+        properties.floating ? spirv::glsl_std_450::fmax
+        : properties.signed_integer
+          ? spirv::glsl_std_450::smax
+          : spirv::glsl_std_450::umax;
       out.emit(
         spirv::opcode::ext_inst,
         {
@@ -598,7 +713,7 @@ emit_definition(
     case operation::abs :
     {
       const auto instruction =
-        item.kind == scalar_kind::float32
+        properties_of(item.kind).floating
           ? spirv::glsl_std_450::fabs
           : spirv::glsl_std_450::sabs;
       out.emit(
@@ -615,7 +730,7 @@ emit_definition(
     case operation::compare :
     {
       out.emit(
-        comparison_opcode(item.literal, item.kind),
+        comparison_opcode(static_cast<std::uint32_t>(item.literal), item.kind),
         {
           layout.bool_type,
           module_id(layout, item.result),
@@ -631,7 +746,7 @@ emit_definition(
         {
           constant_type(layout, item.kind),
           module_id(layout, item.result),
-          module_id(layout, item.literal),
+          module_id(layout, static_cast<std::uint32_t>(item.literal)),
           module_id(layout, item.left),
           module_id(layout, item.right),
         });
@@ -666,12 +781,24 @@ emit_definition(
         });
       break;
     }
+    case operation::argument_pack :
+    {
+      out.emit(
+        spirv::opcode::composite_construct,
+        {
+          layout.uint_2_type,
+          module_id(layout, item.result),
+          module_id(layout, item.left),
+          module_id(layout, item.right),
+        });
+      break;
+    }
     case operation::argument_cast :
     {
       out.emit(
         spirv::opcode::bitcast,
         {
-          layout.type,
+          constant_type(layout, item.kind),
           module_id(layout, item.result),
           module_id(layout, item.left),
         });
@@ -704,8 +831,19 @@ emit_definition(
           layout.type,
           module_id(layout, item.result),
           pointer,
-          0x2U,
-          4U,
+          spirv::memory_access_aligned,
+          static_cast<std::uint32_t>(properties_of(layout.element).bytes),
+        });
+      break;
+    }
+    case operation::convert_unsigned :
+    {
+      out.emit(
+        spirv::opcode::uconvert,
+        {
+          constant_type(layout, item.kind),
+          module_id(layout, item.result),
+          module_id(layout, item.left),
         });
       break;
     }
@@ -723,6 +861,7 @@ auto
 emit_function_module(std::span<const instruction> instructions)
   -> std::vector<std::uint32_t>
 {
+  constexpr auto  properties = properties_of(kind_of<Element>);
   function_layout layout {
     .type          = 1U,
     .return_type   = 1U,
@@ -736,6 +875,18 @@ emit_function_module(std::span<const instruction> instructions)
   spirv::writer out {layout.bool_type + 1U};
   out.emit(
     spirv::opcode::capability, {std::to_underlying(spirv::capability::shader)});
+  if constexpr (std::same_as<Element, double>)
+  {
+    out.emit(
+      spirv::opcode::capability,
+      {std::to_underlying(spirv::capability::float64)});
+  }
+  else if constexpr (properties.bits == 64U)
+  {
+    out.emit(
+      spirv::opcode::capability,
+      {std::to_underlying(spirv::capability::int64)});
+  }
   out.emit(
     spirv::opcode::capability,
     {std::to_underlying(spirv::capability::linkage)});
@@ -754,9 +905,9 @@ emit_function_module(std::span<const instruction> instructions)
   decorate.push_back(std::to_underlying(spirv::linkage_type::exported));
   out.emit(spirv::opcode::decorate, decorate);
 
-  if constexpr (std::same_as<Element, float>)
+  if constexpr (properties.floating)
   {
-    out.emit(spirv::opcode::type_float, {layout.type, 32U});
+    out.emit(spirv::opcode::type_float, {layout.type, properties.bits});
   }
   else
   {
@@ -764,8 +915,8 @@ emit_function_module(std::span<const instruction> instructions)
       spirv::opcode::type_int,
       {
         layout.type,
-        32U,
-        std::same_as<Element, std::int32_t> ? 1U : 0U,
+        properties.bits,
+        properties.signed_integer ? 1U : 0U,
       });
   }
   out.emit(spirv::opcode::type_bool, {layout.bool_type});
