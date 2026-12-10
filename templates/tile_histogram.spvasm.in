@@ -1,11 +1,11 @@
-; fiat tile-histogram template (RS1). uint keys, uint per-workgroup counts.
+; fiat tile-histogram template. uint keys, uint per-workgroup counts.
 ; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
 ; The splicer replaces the Import declaration of %fiat_key (uint -> uint) with the
 ; traced definition, and removes OpCapability Linkage plus the LinkageAttributes decorations.
 ; One entry point: fiat_tile_histogram. Zero a Workgroup table, Workgroup-scope
 ; atomic adds over the tile, barrier, then a non-atomic write of shared[digit] into
 ; histogram[digit * tiles + tile] (digit-major; one writer per slot). Group size is
-; SpecId 0; bucket count is SpecId 1; items per invocation is SpecId 3 (CA5).
+; SpecId 0; bucket count is SpecId 1; items per invocation is SpecId 3.
 ; tile_size = group_size * items; tiles = ceil(count / tile_size);
 ; tile = first / tile_size + WorkgroupId.x. Round r of the tile reads element
 ; tile * tile_size + r * group_size + LocalInvocationId.x (coalesced per round).

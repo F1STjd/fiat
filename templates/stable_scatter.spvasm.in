@@ -1,11 +1,11 @@
-; fiat stable digit-scatter template (RS1). uint keys (and optional uint companion values).
+; fiat stable digit-scatter template. uint keys (and optional uint companion values).
 ; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
 ; The splicer replaces the Import declaration of %fiat_key (uint -> uint) with the
 ; traced definition, and removes OpCapability Linkage plus the LinkageAttributes decorations.
 ; One entry point: fiat_stable_scatter. Group size is SpecId 0; bucket count is SpecId 1;
 ; companion count is SpecId 2 (0 = keys only, 1 = keys and values to the same
 ; destinations); its branch is folded when the pipeline is created. Items per invocation
-; is SpecId 3 (CA5): tile_size = group_size * items; tiles = ceil(count / tile_size);
+; is SpecId 3: tile_size = group_size * items; tiles = ceil(count / tile_size);
 ; tile = first / tile_size + WorkgroupId.x. Workgroup rank (the portable path):
 ; shared_offsets[d] starts at scanned[d * tiles + tile]. Round r handles element
 ; tile * tile_size + r * group_size + LocalInvocationId.x: every lane stores its digit

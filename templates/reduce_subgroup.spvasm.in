@@ -1,4 +1,4 @@
-; fiat subgroup reduce template (CA4). @ELEMENT@ = float | int | uint,
+; fiat subgroup reduce template. @ELEMENT@ = float | int | uint,
 ; @RECONVERGENCE_EXTENSION@ / @RECONVERGENCE_MODE@ = SPV_KHR_subgroup_uniform_control_flow /
 ; SubgroupUniformControlFlowKHR or SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR
 ; (CMake configure_file). Assembled with spirv-as --target-env spv1.6, validated with

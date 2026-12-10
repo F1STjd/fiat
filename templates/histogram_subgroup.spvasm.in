@@ -1,4 +1,4 @@
-; fiat subgroup histogram template (CA4). uint keys and uint counts only. @RECONVERGENCE_EXTENSION@ /
+; fiat subgroup histogram template. uint keys and uint counts only. @RECONVERGENCE_EXTENSION@ /
 ; @RECONVERGENCE_MODE@ = SPV_KHR_subgroup_uniform_control_flow / SubgroupUniformControlFlowKHR or
 ; SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR (CMake configure_file). Same entry points,
 ; push block, splice import and table handling as histogram.spvasm.in; only the atomic adds change.
@@ -12,7 +12,7 @@
 ; is SpecId 1. Out-of-range keys (key >= buckets) are skipped.
 ; Device needs subgroup operations BASIC | BALLOT in compute. No group-size contract: partial
 ; subgroups and any lane mapping are fine (ballots see only active lanes).
-; Ballot pre-aggregation (CA4 item 4): every invocation of the workgroup computes valid = (index <
+; Ballot pre-aggregation: every invocation of the workgroup computes valid = (index <
 ; count && key < buckets); the subgroup builds, for each lane, the mask of valid lanes with an equal
 ; bucket from 1 + bucket_bits ballots (bucket_bits = FindUMsb(buckets - 1) + 1, so 8 for 256
 ; buckets); the lowest lane of each mask adds the mask's popcount with one atomic. Lanes with equal

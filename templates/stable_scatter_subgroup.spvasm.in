@@ -1,4 +1,4 @@
-; fiat subgroup stable digit-scatter template (CA5). uint keys (and optional uint companion values).
+; fiat subgroup stable digit-scatter template. uint keys (and optional uint companion values).
 ; @RECONVERGENCE_EXTENSION@ / @RECONVERGENCE_MODE@ = SPV_KHR_subgroup_uniform_control_flow /
 ; SubgroupUniformControlFlowKHR or SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR (CMake
 ; configure_file). Same entry point, push block, splice import and spec constants 0-3 as

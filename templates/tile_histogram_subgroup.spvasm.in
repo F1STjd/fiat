@@ -1,4 +1,4 @@
-; fiat subgroup tile-histogram template (CA4). uint keys, uint per-workgroup counts.
+; fiat subgroup tile-histogram template. uint keys, uint per-workgroup counts.
 ; @RECONVERGENCE_EXTENSION@ / @RECONVERGENCE_MODE@ = SPV_KHR_subgroup_uniform_control_flow /
 ; SubgroupUniformControlFlowKHR or SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR (CMake
 ; configure_file). Same entry point, push block, splice import, zeroing and digit-major write as
@@ -9,14 +9,14 @@
 ; One entry point: fiat_tile_histogram. Zero a Workgroup table, Workgroup-scope
 ; atomic adds over the tile, barrier, then a non-atomic write of shared[digit] into
 ; histogram[digit * tiles + tile] (digit-major; one writer per slot). Group size is
-; SpecId 0; bucket count is SpecId 1; items per invocation is SpecId 3 (CA5).
+; SpecId 0; bucket count is SpecId 1; items per invocation is SpecId 3.
 ; tile_size = group_size * items; tiles = ceil(count / tile_size);
 ; tile = first / tile_size + WorkgroupId.x. Round r of the tile reads element
 ; tile * tile_size + r * group_size + LocalInvocationId.x (coalesced per round).
 ; Out-of-range keys (key >= buckets) are skipped.
 ; Device needs subgroup operations BASIC | BALLOT in compute. No group-size contract: partial
 ; subgroups and any lane mapping are fine (ballots see only active lanes).
-; Ballot pre-aggregation (CA4 item 4): every invocation of the workgroup computes valid = (index <
+; Ballot pre-aggregation: every invocation of the workgroup computes valid = (index <
 ; count && key < buckets); the subgroup builds, for each lane, the mask of valid lanes with an equal
 ; bucket from 1 + bucket_bits ballots (bucket_bits = FindUMsb(buckets - 1) + 1, so 8 for 256
 ; buckets); the lowest lane of each mask adds the mask's popcount with one atomic. Lanes with equal
