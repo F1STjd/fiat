@@ -1,10 +1,10 @@
-; fiat subgroup tile-histogram template. uint keys, uint per-workgroup counts.
+; fiat subgroup tile-histogram template. uint or uint64 keys (@KEY@), uint per-workgroup counts.
 ; @RECONVERGENCE_EXTENSION@ / @RECONVERGENCE_MODE@ = SPV_KHR_subgroup_uniform_control_flow /
 ; SubgroupUniformControlFlowKHR or SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR (CMake
 ; configure_file). Same entry point, push block, splice import, zeroing and digit-major write as
 ; tile_histogram.spvasm.in; only the Workgroup atomic add changes.
 ; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
-; The splicer replaces the Import declaration of %fiat_key (uint -> uint) with the
+; The splicer replaces the Import declaration of %fiat_key (@KEY@ -> uint) with the
 ; traced definition, and removes OpCapability Linkage plus the LinkageAttributes decorations.
 ; One entry point: fiat_tile_histogram. Zero a Workgroup table, Workgroup-scope
 ; atomic adds over the tile, barrier, then a non-atomic write of shared[digit] into
@@ -48,6 +48,7 @@
                OpDecorate %group_size SpecId 0
                OpDecorate %buckets SpecId 1
                OpDecorate %items SpecId 3
+               OpDecorate %key_pointer ArrayStride @KEY_BYTES@
                OpDecorate %element_pointer ArrayStride 4
                OpDecorate %argument_array ArrayStride 4
                OpDecorate %push_type Block
@@ -59,20 +60,23 @@
        %void = OpTypeVoid
        %bool = OpTypeBool
        %uint = OpTypeInt 32 0
-      %ulong = OpTypeInt 64 0
+     %uint_2 = OpTypeVector %uint 2
+     %uint64 = OpTypeInt 64 0
 %argument_count = OpConstant %uint 26
 %argument_array = OpTypeArray %uint %argument_count
      %uint_3 = OpTypeVector %uint 3
      %uint_4 = OpTypeVector %uint 4
+%key_pointer = OpTypePointer PhysicalStorageBuffer %@KEY@
 %element_pointer = OpTypePointer PhysicalStorageBuffer %uint
-  %push_type = OpTypeStruct %element_pointer %element_pointer %uint %uint %argument_array
+  %push_type = OpTypeStruct %key_pointer %element_pointer %uint %uint %argument_array
 %push_pointer = OpTypePointer PushConstant %push_type
+%push_key_pointer = OpTypePointer PushConstant %key_pointer
 %push_element_pointer = OpTypePointer PushConstant %element_pointer
 %push_uint_pointer = OpTypePointer PushConstant %uint
 %input_uint_3_pointer = OpTypePointer Input %uint_3
 %input_uint_pointer = OpTypePointer Input %uint
 %main_type = OpTypeFunction %void
-   %key_type = OpTypeFunction %uint %uint
+   %key_type = OpTypeFunction %uint %@KEY@
        %zero = OpConstant %uint 0
         %one = OpConstant %uint 1
         %two = OpConstant %uint 2
@@ -95,7 +99,7 @@
        %push = OpVariable %push_pointer PushConstant
 %shared_counts = OpVariable %shared_array_pointer Workgroup
     %fiat_key = OpFunction %uint None %key_type
-%key_parameter = OpFunctionParameter %uint
+%key_parameter = OpFunctionParameter %@KEY@
                OpFunctionEnd
        %main = OpFunction %void None %main_type
      %entry = OpLabel
@@ -107,8 +111,8 @@
       %first = OpLoad %uint %first_member
 %count_member = OpAccessChain %push_uint_pointer %push %two
       %count = OpLoad %uint %count_member
-%input_member = OpAccessChain %push_element_pointer %push %zero
-      %input = OpLoad %element_pointer %input_member
+%input_member = OpAccessChain %push_key_pointer %push %zero
+      %input = OpLoad %key_pointer %input_member
 %histogram_member = OpAccessChain %push_element_pointer %push %one
 %histogram = OpLoad %element_pointer %histogram_member
 %group_base = OpUDiv %uint %first %tile_size
@@ -151,8 +155,8 @@
                OpSelectionMerge %after_count None
                OpBranchConditional %within_count %count_body %after_count
  %count_body = OpLabel
- %source_pointer = OpPtrAccessChain %element_pointer %input %index
-     %source = OpLoad %uint %source_pointer Aligned 4
+ %source_pointer = OpPtrAccessChain %key_pointer %input %index
+     %source = OpLoad %@KEY@ %source_pointer Aligned @KEY_BYTES@
      %bucket = OpFunctionCall %uint %fiat_key %source
                OpBranch %after_count
 %after_count = OpLabel

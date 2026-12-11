@@ -27,6 +27,17 @@ export inline constexpr std::size_t partial_scratch_bytes {
 };
 static_assert(partial_scratch_bytes == 4'104UZ, "counter + result + partials");
 
+export template<scalar Element>
+inline constexpr std::size_t partial_scratch_bytes_for {
+  2UZ * sizeof(Element) + sizeof(Element) * partial_group_limit
+};
+static_assert(
+  partial_scratch_bytes_for<std::uint32_t> == 4'104UZ,
+  "32-bit counter + result + partials");
+static_assert(
+  partial_scratch_bytes_for<std::uint64_t> == 8'208UZ,
+  "64-bit counter + result + partials");
+
 export inline constexpr std::uint32_t chained_group_limit {65'535U};
 static_assert(
   chained_group_limit <= 65'535U,
@@ -58,6 +69,9 @@ static_assert(
 export inline constexpr std::size_t reduce_result_offset {4UZ};
 static_assert(
   reduce_result_offset == 4UZ, "scratch member 1 holds the reduced value");
+
+export template<scalar Element>
+inline constexpr std::size_t partial_result_offset {sizeof(Element)};
 
 export inline constexpr std::size_t stable_scatter_argument_capacity {20UZ};
 
@@ -154,7 +168,7 @@ struct reduce_stage
     },
   };
   static constexpr workspace_sizes workspace {
-    .scratch_bytes = detail::partial_scratch_bytes,
+    .scratch_bytes = detail::partial_scratch_bytes_for<Identity>,
   };
 
   template<std::same_as<Identity> Element>
@@ -196,6 +210,10 @@ struct scan_stage
     !forced_chained_scan<Method> || Items >= chained_scan_minimum_items,
     "fiat::scan_stage with a forced chained scan needs at least 16 items per "
     "invocation");
+  static_assert(
+    !forced_chained_scan<Method> || sizeof(Identity) == sizeof(std::uint32_t),
+    "fiat::scan_stage with a forced chained scan supports 4-byte elements "
+    "only");
 
   static constexpr stage_class   kind {stage_class::scan};
   static constexpr skeleton_kind skeleton {
@@ -240,9 +258,12 @@ struct scan_stage
     .scratch_bytes =
       scan_method_of<Method> == scan_method::chained_scan
         ? 0UZ
-        : detail::partial_scratch_bytes,
+        : detail::partial_scratch_bytes_for<Identity>,
     .chained_bytes =
-      scan_method_of<Method> == scan_method::reduce_then_scan
+      sizeof(Identity) != sizeof(std::uint32_t) ||
+          scan_method_of<Method> == scan_method::reduce_then_scan ||
+          (std::same_as<Method, device_chosen_t> &&
+            Items < chained_scan_minimum_items)
         ? 0UZ
         : detail::chained_scratch_bytes<Items>,
   };
@@ -341,10 +362,10 @@ predicate(Predicate, Arguments... arguments)
     "arguments: fiat::predicate(predicate, value)");
   static_assert(
     (scalar<Arguments> && ...),
-    "fiat::predicate arguments must be float, std::int32_t or std::uint32_t");
+    "fiat::predicate arguments must be a supported fiat::scalar");
   static_assert(
-    sizeof...(Arguments) <= argument_capacity,
-    "fiat::predicate takes at most 26 runtime arguments");
+    argument_words<std::tuple<Arguments...>> <= argument_capacity,
+    "fiat::predicate takes at most 26 runtime argument words");
   return {.arguments = {arguments...}};
 }
 
@@ -388,10 +409,10 @@ struct histogram_stage
   };
   static constexpr std::uint32_t buckets {Buckets};
 
-  template<std::same_as<std::uint32_t> Element>
+  template<unsigned_scalar Element>
   using ports = std::tuple<
     port<Element, port_access::read>,
-    port<Element, port_access::read_write, Buckets>
+    port<std::uint32_t, port_access::read_write, Buckets>
   >;
 
   using splices = std::tuple<splice_operation<splice_point::key, Key>>;
@@ -415,10 +436,10 @@ histogram(Key, Arguments... arguments) -> histogram_stage<Buckets, Mode, Key>
     "arguments: fiat::histogram<Buckets>(key, value)");
   static_assert(
     (scalar<Arguments> && ...),
-    "fiat::histogram arguments must be float, std::int32_t or std::uint32_t");
+    "fiat::histogram arguments must be a supported fiat::scalar");
   static_assert(
-    sizeof...(Arguments) <= argument_capacity,
-    "fiat::histogram takes at most 26 runtime arguments");
+    argument_words<std::tuple<Arguments...>> <= argument_capacity,
+    "fiat::histogram takes at most 26 runtime argument words");
   static_assert(
     std::same_as<std::tuple<Arguments...>, typename arguments_of<Key>::type>,
     "fiat::histogram arguments must match the key");
@@ -430,23 +451,24 @@ histogram(Key, Arguments... arguments) -> histogram_stage<Buckets, Mode, Key>
       "fiat::histogram buckets must equal 1U << bits");
   }
   static_assert(
-    traceable<Key, std::uint32_t>,
-    "fiat::histogram key must be traceable on std::uint32_t");
+    traceable_key<Key, std::uint32_t> || traceable_key<Key, std::uint64_t>,
+    "fiat::histogram key must return value<std::uint32_t> on std::uint32_t or "
+    "std::uint64_t");
   return {.arguments = {arguments...}};
 }
 
 static_assert(
-    dispatch_push_of<
-      histogram_stage<16U, histogram_mode::global, identity>,
-      std::uint32_t
-    >.argument_member() == 4U,
-    "the histogram template reads its argument words from push member 4");
+  dispatch_push_of<
+    histogram_stage<16U, histogram_mode::global, identity>,
+    std::uint32_t
+   >.argument_member() == 4U,
+   "the histogram template reads its argument words from push member 4");
 static_assert(
-    skeleton_push_of<
-      histogram_stage<16U, histogram_mode::global, identity>,
-      std::uint32_t
-    >.arguments == argument_capacity,
-    "the histogram template keeps 26 argument words after the input and counts");
+  skeleton_push_of<
+    histogram_stage<16U, histogram_mode::global, identity>,
+    std::uint32_t
+  >.arguments == argument_capacity,
+  "the histogram template keeps 26 argument words after the input and counts");
 static_assert(
   !archetype_stage<histogram_stage<16U, histogram_mode::global, identity>, float>,
   "fiat histogram stages take std::uint32_t elements");
@@ -477,10 +499,10 @@ struct tile_histogram_stage
   };
   static constexpr std::uint32_t buckets {Buckets};
 
-  template<std::same_as<std::uint32_t> Element>
+  template<unsigned_scalar Element>
   using ports = std::tuple<
     port<Element, port_access::read>,
-    port<Element, port_access::write>
+    port<std::uint32_t, port_access::write>
   >;
 
   using splices = std::tuple<splice_operation<splice_point::key, Key>>;
@@ -505,11 +527,10 @@ tile_histogram(Key, Arguments... arguments)
     "arguments: fiat::tile_histogram<Buckets>(key, value)");
   static_assert(
     (scalar<Arguments> && ...),
-    "fiat::tile_histogram arguments must be float, std::int32_t or "
-    "std::uint32_t");
+    "fiat::tile_histogram arguments must be a supported fiat::scalar");
   static_assert(
-    sizeof...(Arguments) <= argument_capacity,
-    "fiat::tile_histogram takes at most 26 runtime arguments");
+    argument_words<std::tuple<Arguments...>> <= argument_capacity,
+    "fiat::tile_histogram takes at most 26 runtime argument words");
   static_assert(
     std::same_as<std::tuple<Arguments...>, typename arguments_of<Key>::type>,
     "fiat::tile_histogram arguments must match the key");
@@ -523,8 +544,9 @@ tile_histogram(Key, Arguments... arguments)
       "fiat::tile_histogram buckets must equal 1U << bits");
   }
   static_assert(
-    traceable<Key, std::uint32_t>,
-    "fiat::tile_histogram key must be traceable on std::uint32_t");
+    traceable_key<Key, std::uint32_t> || traceable_key<Key, std::uint64_t>,
+    "fiat::tile_histogram key must return value<std::uint32_t> on "
+    "std::uint32_t or std::uint64_t");
   return {.arguments = {arguments...}};
 }
 
@@ -568,7 +590,7 @@ struct stable_scatter_stage
   static constexpr std::uint32_t buckets {Buckets};
   static constexpr std::uint32_t companions {Companions};
 
-  template<std::same_as<std::uint32_t> Element>
+  template<unsigned_scalar Element>
   using ports = std::tuple<
     port<Element, port_access::read>,
     port<Element, port_access::write>,
@@ -600,11 +622,10 @@ stable_scatter(Key, Arguments... arguments)
     "arguments: fiat::stable_scatter<Buckets>(key, value)");
   static_assert(
     (scalar<Arguments> && ...),
-    "fiat::stable_scatter arguments must be float, std::int32_t or "
-    "std::uint32_t");
+    "fiat::stable_scatter arguments must be a supported fiat::scalar");
   static_assert(
-    sizeof...(Arguments) <= stable_scatter_argument_capacity,
-    "fiat::stable_scatter takes at most 20 runtime arguments");
+    argument_words<std::tuple<Arguments...>> <= stable_scatter_argument_capacity,
+    "fiat::stable_scatter takes at most 20 runtime argument words");
   static_assert(
     std::same_as<std::tuple<Arguments...>, typename arguments_of<Key>::type>,
     "fiat::stable_scatter arguments must match the key");
@@ -618,8 +639,9 @@ stable_scatter(Key, Arguments... arguments)
       "fiat::stable_scatter buckets must equal 1U << bits");
   }
   static_assert(
-    traceable<Key, std::uint32_t>,
-    "fiat::stable_scatter key must be traceable on std::uint32_t");
+    traceable_key<Key, std::uint32_t> || traceable_key<Key, std::uint64_t>,
+    "fiat::stable_scatter key must return value<std::uint32_t> on "
+    "std::uint32_t or std::uint64_t");
   return {.arguments = {arguments...}};
 }
 
@@ -747,10 +769,10 @@ transform(Operation, Arguments... arguments)
     "arguments: fiat::transform(f, value)");
   static_assert(
     (scalar<Arguments> && ...),
-    "fiat::transform arguments must be float, std::int32_t or std::uint32_t");
+    "fiat::transform arguments must be a supported fiat::scalar");
   static_assert(
-    sizeof...(Arguments) <= argument_capacity,
-    "fiat::transform takes at most 26 runtime arguments");
+    argument_words<std::tuple<Arguments...>> <= argument_capacity,
+    "fiat::transform takes at most 26 runtime argument words");
   return {.arguments = {arguments...}};
 }
 
@@ -762,9 +784,9 @@ fuse(
   -> transform_stage<chain<Left..., Right...>>
 {
   static_assert(
-    std::tuple_size_v<typename chain<Left..., Right...>::argument_tuple> <=
+    argument_words<typename chain<Left..., Right...>::argument_tuple> <=
       argument_capacity,
-    "a fused fiat::transform chain takes at most 26 runtime arguments");
+    "a fused fiat::transform chain takes at most 26 runtime argument words");
   return {.arguments = std::tuple_cat(left.arguments, right.arguments)};
 }
 
@@ -886,11 +908,10 @@ transform_with(Operation, Arguments... arguments) -> transform_with_stage<
     "arguments: fiat::transform_with<Uniform>(f, value)");
   static_assert(
     (scalar<Arguments> && ...),
-    "fiat::transform_with arguments must be float, std::int32_t or "
-    "std::uint32_t");
+    "fiat::transform_with arguments must be a supported fiat::scalar");
   static_assert(
-    sizeof...(Arguments) <= argument_capacity - 2UZ,
-    "fiat::transform_with takes at most 24 runtime arguments");
+    argument_words<std::tuple<Arguments...>> <= argument_capacity - 2UZ,
+    "fiat::transform_with takes at most 24 runtime argument words");
   return {.arguments = {arguments...}};
 }
 
@@ -902,8 +923,7 @@ reduce(Combine, Identity identity) -> reduce_stage<chain<>, Combine, Identity>
   static_assert(
     std::is_empty_v<Combine>, "fiat::reduce cannot read lambda captures");
   static_assert(
-    scalar<Identity>,
-    "fiat::reduce identity must be float, std::int32_t or std::uint32_t");
+    scalar<Identity>, "fiat::reduce identity must be a supported fiat::scalar");
   static_assert(
     std::tuple_size_v<typename arguments_of<Combine>::type> == 0UZ,
     "fiat::reduce combine operations take no runtime arguments; fuse a "
@@ -992,8 +1012,7 @@ inclusive_scan(Combine, Identity identity) -> scan_stage<
     "fiat::inclusive_scan cannot read lambda captures");
   static_assert(
     scalar<Identity>,
-    "fiat::inclusive_scan identity must be float, std::int32_t or "
-    "std::uint32_t");
+    "fiat::inclusive_scan identity must be a supported fiat::scalar");
   static_assert(
     std::tuple_size_v<typename arguments_of<Combine>::type> == 0UZ,
     "fiat::inclusive_scan combine operations take no runtime arguments; fuse a "
@@ -1023,8 +1042,7 @@ exclusive_scan(Combine, Identity identity) -> scan_stage<
     "fiat::exclusive_scan cannot read lambda captures");
   static_assert(
     scalar<Identity>,
-    "fiat::exclusive_scan identity must be float, std::int32_t or "
-    "std::uint32_t");
+    "fiat::exclusive_scan identity must be a supported fiat::scalar");
   static_assert(
     std::tuple_size_v<typename arguments_of<Combine>::type> == 0UZ,
     "fiat::exclusive_scan combine operations take no runtime arguments; fuse a "
@@ -1247,18 +1265,18 @@ operator |(
 { return {.arguments = std::move(stage.arguments)}; }
 
 static_assert(
-    skeleton_push_of<scan_stage<chain<>, plus, float, scan_mode::inclusive>, float>
-        .argument_offset() == 32U,
-    "scan arguments start after the input, the output, the scratch, count and "
-    "first");
+  skeleton_push_of<scan_stage<chain<>, plus, float, scan_mode::inclusive>, float>
+    .argument_offset() == 32U,
+  "scan arguments start after the input, the output, the scratch, count and "
+  "first");
 static_assert(
-    skeleton_push_of<scan_stage<chain<>, plus, float, scan_mode::inclusive>, float>
-        .arguments == 24U,
-    "scan keeps 24 argument words; the identity takes the first");
+  skeleton_push_of<scan_stage<chain<>, plus, float, scan_mode::inclusive>, float>
+    .arguments == 24U,
+  "scan keeps 24 argument words; the identity takes the first");
 static_assert(
-    dispatch_push_of<scan_stage<chain<>, plus, float, scan_mode::inclusive>, float>
-        .argument_member() == 5U,
-    "the scan template reads its argument words from push member 5");
+  dispatch_push_of<scan_stage<chain<>, plus, float, scan_mode::inclusive>, float>
+    .argument_member() == 5U,
+  "the scan template reads its argument words from push member 5");
 static_assert(
   !archetype_stage<
     scan_stage<chain<>, plus, std::uint32_t, scan_mode::inclusive>,

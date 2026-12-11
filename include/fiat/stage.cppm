@@ -305,7 +305,7 @@ concept traceable_splice =
   ((Splice::point == splice_point::combine &&
      combinable<typename Splice::operation_type, Element>) ||
     (Splice::point == splice_point::key &&
-      traceable<typename Splice::operation_type, std::uint32_t>) ||
+      traceable_key<typename Splice::operation_type, Element>) ||
     (Splice::point == splice_point::predicate &&
       traceable_predicate<typename Splice::operation_type, Element>) ||
     (Splice::point == splice_point::uniform_operation &&
@@ -361,7 +361,7 @@ struct leading_arguments_of<Stage>
 
 template<class Stage>
 inline constexpr std::size_t leading_slots =
-  std::tuple_size_v<typename leading_arguments_of<Stage>::type>;
+  argument_words<typename leading_arguments_of<Stage>::type>;
 
 export template<class Stage>
 inline constexpr workspace_sizes workspace_of {};
@@ -410,7 +410,7 @@ inline constexpr dispatch_push dispatch_push_of {
     std::tuple_size_v<typename Stage::template ports<Element>> +
     workspace_port_count<Stage>),
   .arguments = static_cast<std::uint32_t>(
-    std::tuple_size_v<std::remove_cvref_t<decltype(Stage::arguments)>>),
+    argument_words<std::remove_cvref_t<decltype(Stage::arguments)>>),
 };
 
 export template<class Stage, class Element>
@@ -427,6 +427,34 @@ auto
 element_words(
   std::span<const std::uint32_t> float_words,
   std::span<const std::uint32_t> int_words,
+  std::span<const std::uint32_t> uint_words,
+  std::span<const std::uint32_t> double_words,
+  std::span<const std::uint32_t> int64_words,
+  std::span<const std::uint32_t> uint64_words) -> std::span<const std::uint32_t>
+{
+  if constexpr (std::same_as<Element, float>) { return float_words; }
+  else if constexpr (std::same_as<Element, std::int32_t>) { return int_words; }
+  else if constexpr (std::same_as<Element, std::uint32_t>)
+  {
+    return uint_words;
+  }
+  else if constexpr (std::same_as<Element, double>) { return double_words; }
+  else if constexpr (std::same_as<Element, std::int64_t>)
+  {
+    return int64_words;
+  }
+  else
+  {
+    return uint64_words;
+  }
+}
+
+template<scalar Element>
+consteval
+auto
+four_byte_element_words(
+  std::span<const std::uint32_t> float_words,
+  std::span<const std::uint32_t> int_words,
   std::span<const std::uint32_t> uint_words) -> std::span<const std::uint32_t>
 {
   if constexpr (std::same_as<Element, float>) { return float_words; }
@@ -434,6 +462,20 @@ element_words(
   else
   {
     return uint_words;
+  }
+}
+
+template<unsigned_scalar Element>
+consteval
+auto
+key_words(
+  std::span<const std::uint32_t> uint_words,
+  std::span<const std::uint32_t> uint64_words) -> std::span<const std::uint32_t>
+{
+  if constexpr (std::same_as<Element, std::uint32_t>) { return uint_words; }
+  else
+  {
+    return uint64_words;
   }
 }
 
@@ -454,126 +496,200 @@ skeleton_words() -> std::span<const std::uint32_t>
       return element_words<Element>(
         reduce_subgroup_float_words,
         reduce_subgroup_int_words,
-        reduce_subgroup_uint_words);
+        reduce_subgroup_uint_words,
+        reduce_subgroup_double_words,
+        reduce_subgroup_int64_words,
+        reduce_subgroup_uint64_words);
     }
     else if constexpr (Skeleton == skeleton_kind::inclusive_scan)
     {
       if constexpr (Scan == scan_method::chained_scan)
       {
-        return element_words<Element>(
-          chained_scan_subgroup_inclusive_float_words,
-          chained_scan_subgroup_inclusive_int_words,
-          chained_scan_subgroup_inclusive_uint_words);
+        static_assert(
+          sizeof(Element) == sizeof(std::uint32_t),
+          "fiat chained scan supports 4-byte elements only");
+        if constexpr (sizeof(Element) == sizeof(std::uint32_t))
+        {
+          return four_byte_element_words<Element>(
+            chained_scan_subgroup_inclusive_float_words,
+            chained_scan_subgroup_inclusive_int_words,
+            chained_scan_subgroup_inclusive_uint_words);
+        }
+        return {};
       }
       return element_words<Element>(
         scan_subgroup_inclusive_float_words,
         scan_subgroup_inclusive_int_words,
-        scan_subgroup_inclusive_uint_words);
+        scan_subgroup_inclusive_uint_words,
+        scan_subgroup_inclusive_double_words,
+        scan_subgroup_inclusive_int64_words,
+        scan_subgroup_inclusive_uint64_words);
     }
     else if constexpr (Skeleton == skeleton_kind::exclusive_scan)
     {
       if constexpr (Scan == scan_method::chained_scan)
       {
-        return element_words<Element>(
-          chained_scan_subgroup_exclusive_float_words,
-          chained_scan_subgroup_exclusive_int_words,
-          chained_scan_subgroup_exclusive_uint_words);
+        static_assert(
+          sizeof(Element) == sizeof(std::uint32_t),
+          "fiat chained scan supports 4-byte elements only");
+        if constexpr (sizeof(Element) == sizeof(std::uint32_t))
+        {
+          return four_byte_element_words<Element>(
+            chained_scan_subgroup_exclusive_float_words,
+            chained_scan_subgroup_exclusive_int_words,
+            chained_scan_subgroup_exclusive_uint_words);
+        }
       }
       return element_words<Element>(
         scan_subgroup_exclusive_float_words,
         scan_subgroup_exclusive_int_words,
-        scan_subgroup_exclusive_uint_words);
+        scan_subgroup_exclusive_uint_words,
+        scan_subgroup_exclusive_double_words,
+        scan_subgroup_exclusive_int64_words,
+        scan_subgroup_exclusive_uint64_words);
     }
     else
     {
       static_assert(
-        std::same_as<Element, std::uint32_t>,
-        "fiat histogram and scatter skeletons take std::uint32_t elements");
+        unsigned_scalar<Element>,
+        "fiat histogram and scatter skeletons take std::uint32_t or "
+        "std::uint64_t keys");
       if constexpr (Skeleton == skeleton_kind::histogram)
       {
-        return histogram_subgroup_uint_words;
+        return key_words<Element>(
+          histogram_subgroup_uint_words, histogram_subgroup_uint64_words);
       }
       else if constexpr (Skeleton == skeleton_kind::tile_histogram)
       {
-        return tile_histogram_subgroup_uint_words;
+        return key_words<Element>(
+          tile_histogram_subgroup_uint_words,
+          tile_histogram_subgroup_uint64_words);
       }
       else
       {
-        return stable_scatter_subgroup_uint_words;
+        return key_words<Element>(
+          stable_scatter_subgroup_uint_words,
+          stable_scatter_subgroup_uint_words);
       }
     }
   }
   if constexpr (Skeleton == skeleton_kind::transform)
   {
     return element_words<Element>(
-      transform_float_words, transform_int_words, transform_uint_words);
+      transform_float_words,
+      transform_int_words,
+      transform_uint_words,
+      transform_double_words,
+      transform_int64_words,
+      transform_uint64_words);
   }
   else if constexpr (Skeleton == skeleton_kind::transform_with)
   {
     return element_words<Element>(
       transform_with_float_words,
       transform_with_int_words,
-      transform_with_uint_words);
+      transform_with_uint_words,
+      transform_with_double_words,
+      transform_with_int64_words,
+      transform_with_uint64_words);
   }
   else if constexpr (Skeleton == skeleton_kind::reduce)
   {
     return element_words<Element>(
-      reduce_float_words, reduce_int_words, reduce_uint_words);
+      reduce_float_words,
+      reduce_int_words,
+      reduce_uint_words,
+      reduce_double_words,
+      reduce_int64_words,
+      reduce_uint64_words);
   }
   else if constexpr (Skeleton == skeleton_kind::inclusive_scan)
   {
     if constexpr (Scan == scan_method::chained_scan)
     {
-      return element_words<Element>(
-        chained_scan_inclusive_float_words,
-        chained_scan_inclusive_int_words,
-        chained_scan_inclusive_uint_words);
+      static_assert(
+        sizeof(Element) == sizeof(std::uint32_t),
+        "fiat chained scan supports 4-byte elements only");
+      if constexpr (sizeof(Element) == sizeof(std::uint32_t))
+      {
+        return four_byte_element_words<Element>(
+          chained_scan_inclusive_float_words,
+          chained_scan_inclusive_int_words,
+          chained_scan_inclusive_uint_words);
+      }
+      return {};
     }
     return element_words<Element>(
       scan_inclusive_float_words,
       scan_inclusive_int_words,
-      scan_inclusive_uint_words);
+      scan_inclusive_uint_words,
+      scan_inclusive_double_words,
+      scan_inclusive_int64_words,
+      scan_inclusive_uint64_words);
   }
   else if constexpr (Skeleton == skeleton_kind::exclusive_scan)
   {
     if constexpr (Scan == scan_method::chained_scan)
     {
-      return element_words<Element>(
-        chained_scan_exclusive_float_words,
-        chained_scan_exclusive_int_words,
-        chained_scan_exclusive_uint_words);
+      static_assert(
+        sizeof(Element) == sizeof(std::uint32_t),
+        "fiat chained scan supports 4-byte elements only");
+      if constexpr (sizeof(Element) == sizeof(std::uint32_t))
+      {
+        return four_byte_element_words<Element>(
+          chained_scan_exclusive_float_words,
+          chained_scan_exclusive_int_words,
+          chained_scan_exclusive_uint_words);
+      }
+      return {};
     }
     return element_words<Element>(
       scan_exclusive_float_words,
       scan_exclusive_int_words,
-      scan_exclusive_uint_words);
+      scan_exclusive_uint_words,
+      scan_exclusive_double_words,
+      scan_exclusive_int64_words,
+      scan_exclusive_uint64_words);
   }
   else if constexpr (Skeleton == skeleton_kind::scatter)
   {
     return element_words<Element>(
-      scatter_float_words, scatter_int_words, scatter_uint_words);
+      scatter_float_words,
+      scatter_int_words,
+      scatter_uint_words,
+      scatter_double_words,
+      scatter_int64_words,
+      scatter_uint64_words);
   }
   else if constexpr (Skeleton == skeleton_kind::predicate)
   {
     return element_words<Element>(
-      predicate_float_words, predicate_int_words, predicate_uint_words);
+      predicate_float_words,
+      predicate_int_words,
+      predicate_uint_words,
+      predicate_double_words,
+      predicate_int64_words,
+      predicate_uint64_words);
   }
   else
   {
     static_assert(
-      std::same_as<Element, std::uint32_t>,
-      "fiat histogram and scatter skeletons take std::uint32_t elements");
+      unsigned_scalar<Element>,
+      "fiat histogram and scatter skeletons take std::uint32_t or "
+      "std::uint64_t keys");
     if constexpr (Skeleton == skeleton_kind::histogram)
     {
-      return histogram_uint_words;
+      return key_words<Element>(histogram_uint_words, histogram_uint64_words);
     }
     else if constexpr (Skeleton == skeleton_kind::tile_histogram)
     {
-      return tile_histogram_uint_words;
+      return key_words<Element>(
+        tile_histogram_uint_words, tile_histogram_uint64_words);
     }
     else
     {
-      return stable_scatter_uint_words;
+      return key_words<Element>(
+        stable_scatter_uint_words, stable_scatter_uint64_words);
     }
   }
 }
@@ -595,9 +711,8 @@ symbol_of(splice_point point) -> std::string_view
 }
 
 template<class Splice>
-inline constexpr std::size_t splice_slots = std::tuple_size_v<
-  typename arguments_of<typename Splice::operation_type>::type
->;
+inline constexpr std::size_t splice_slots =
+  argument_words<typename arguments_of<typename Splice::operation_type>::type>;
 
 template<class Splices, std::size_t... Earlier>
 consteval
@@ -623,7 +738,7 @@ trace_splice() -> std::vector<instruction>
   else if constexpr (Splice::point == splice_point::key)
   {
     return detail::trace_from_slot<
-      std::uint32_t,
+      Element,
       operation_type,
       FirstSlot,
       ArgumentMember
@@ -723,6 +838,10 @@ compile(const Stage&)
     Scan == scan_method::reduce_then_scan ||
       supports_chained_scan(Stage::skeleton),
     "this fiat stage has no chained scan variant");
+  static_assert(
+    Scan == scan_method::reduce_then_scan ||
+      sizeof(Element) == sizeof(std::uint32_t),
+    "fiat chained scan supports 4-byte elements only");
   static_assert(
     Stage::schedule.group_size == 0U ||
       std::has_single_bit(Stage::schedule.group_size),

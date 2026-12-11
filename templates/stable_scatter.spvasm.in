@@ -1,6 +1,6 @@
-; fiat stable digit-scatter template. uint keys (and optional uint companion values).
+; fiat stable digit-scatter template. uint or uint64 keys (@KEY@) (and optional uint companion values).
 ; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
-; The splicer replaces the Import declaration of %fiat_key (uint -> uint) with the
+; The splicer replaces the Import declaration of %fiat_key (@KEY@ -> uint) with the
 ; traced definition, and removes OpCapability Linkage plus the LinkageAttributes decorations.
 ; One entry point: fiat_stable_scatter. Group size is SpecId 0; bucket count is SpecId 1;
 ; companion count is SpecId 2 (0 = keys only, 1 = keys and values to the same
@@ -37,6 +37,7 @@
                OpDecorate %buckets SpecId 1
                OpDecorate %companions SpecId 2
                OpDecorate %items SpecId 3
+               OpDecorate %key_pointer ArrayStride @KEY_BYTES@
                OpDecorate %element_pointer ArrayStride 4
                OpDecorate %argument_array ArrayStride 4
                OpDecorate %push_type Block
@@ -51,18 +52,22 @@
        %void = OpTypeVoid
        %bool = OpTypeBool
        %uint = OpTypeInt 32 0
-      %ulong = OpTypeInt 64 0
+     %uint_2 = OpTypeVector %uint 2
+     %uint64 = OpTypeInt 64 0
+   %key_zero = OpConstantNull %@KEY@
 %argument_count = OpConstant %uint 20
 %argument_array = OpTypeArray %uint %argument_count
      %uint_3 = OpTypeVector %uint 3
+%key_pointer = OpTypePointer PhysicalStorageBuffer %@KEY@
 %element_pointer = OpTypePointer PhysicalStorageBuffer %uint
-  %push_type = OpTypeStruct %element_pointer %element_pointer %element_pointer %element_pointer %element_pointer %uint %uint %argument_array
+  %push_type = OpTypeStruct %key_pointer %key_pointer %element_pointer %element_pointer %element_pointer %uint %uint %argument_array
 %push_pointer = OpTypePointer PushConstant %push_type
+%push_key_pointer = OpTypePointer PushConstant %key_pointer
 %push_element_pointer = OpTypePointer PushConstant %element_pointer
 %push_uint_pointer = OpTypePointer PushConstant %uint
 %input_uint_3_pointer = OpTypePointer Input %uint_3
 %main_type = OpTypeFunction %void
-   %key_type = OpTypeFunction %uint %uint
+   %key_type = OpTypeFunction %uint %@KEY@
        %zero = OpConstant %uint 0
         %one = OpConstant %uint 1
         %two = OpConstant %uint 2
@@ -90,7 +95,7 @@
 %shared_digits = OpVariable %shared_array_pointer Workgroup
 %shared_offsets = OpVariable %offset_array_pointer Workgroup
     %fiat_key = OpFunction %uint None %key_type
-%key_parameter = OpFunctionParameter %uint
+%key_parameter = OpFunctionParameter %@KEY@
                OpFunctionEnd
        %main = OpFunction %void None %main_type
       %entry = OpLabel
@@ -102,10 +107,10 @@
       %first = OpLoad %uint %first_member
 %count_member = OpAccessChain %push_uint_pointer %push %five
       %count = OpLoad %uint %count_member
-%input_member = OpAccessChain %push_element_pointer %push %zero
-      %input = OpLoad %element_pointer %input_member
-%output_member = OpAccessChain %push_element_pointer %push %one
-     %output = OpLoad %element_pointer %output_member
+%input_member = OpAccessChain %push_key_pointer %push %zero
+      %input = OpLoad %key_pointer %input_member
+%output_member = OpAccessChain %push_key_pointer %push %one
+     %output = OpLoad %key_pointer %output_member
 %scanned_member = OpAccessChain %push_element_pointer %push %two
     %scanned = OpLoad %element_pointer %scanned_member
  %group_base = OpUDiv %uint %first %tile_size
@@ -146,15 +151,15 @@
                OpSelectionMerge %after_load None
                OpBranchConditional %within_count %load_body %after_load
   %load_body = OpLabel
-%source_pointer = OpPtrAccessChain %element_pointer %input %index
-     %source = OpLoad %uint %source_pointer Aligned 4
+%source_pointer = OpPtrAccessChain %key_pointer %input %index
+     %source = OpLoad %@KEY@ %source_pointer Aligned @KEY_BYTES@
      %bucket = OpFunctionCall %uint %fiat_key %source
 %within_buckets = OpULessThan %bool %bucket %buckets
 %bucket_or_sentinel = OpSelect %uint %within_buckets %bucket %buckets
                OpBranch %after_load
  %after_load = OpLabel
       %digit = OpPhi %uint %bucket_or_sentinel %load_body %buckets %round_body
-        %key = OpPhi %uint %source %load_body %zero %round_body
+        %key = OpPhi %@KEY@ %source %load_body %key_zero %round_body
 %digit_pointer = OpAccessChain %shared_uint_pointer %shared_digits %local
                OpStore %digit_pointer %digit NonPrivatePointer
                OpControlBarrier %workgroup %workgroup %semantics_workgroup
@@ -188,8 +193,8 @@
 %base_pointer = OpAccessChain %shared_uint_pointer %shared_offsets %digit
  %digit_base = OpLoad %uint %base_pointer NonPrivatePointer
 %destination = OpIAdd %uint %digit_base %rank
-%output_pointer = OpPtrAccessChain %element_pointer %output %destination
-               OpStore %output_pointer %key Aligned 4
+%output_pointer = OpPtrAccessChain %key_pointer %output %destination
+               OpStore %output_pointer %key Aligned @KEY_BYTES@
                OpSelectionMerge %after_values None
                OpBranchConditional %carries_values %write_values %after_values
 %write_values = OpLabel

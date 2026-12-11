@@ -1,4 +1,4 @@
-; fiat reduce template (N4A). @ELEMENT@ = float | int | uint (CMake configure_file).
+; fiat reduce template. @ELEMENT@ = float | int | uint | double | int64 | uint64 (CMake configure_file).
 ; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
 ; The splicer replaces the Import declarations of %fiat_operation (map, T -> T),
 ; %fiat_combine (T, T -> T), and %fiat_epilogue (T -> T) with the traced definitions,
@@ -11,11 +11,13 @@
 ; cross-element value moves through workgroup memory or the context scratch, so the input is
 ; never aliased by an output and stays unchanged.
 ; Push block (fiat stage protocol): input @0, result @8, scratch @16, count @24, first @28 (unused),
-; argument words @32; word 0 is the identity, the map and epilogue arguments follow.
+; argument words @32; words 0 (and 1 for 8-byte elements) hold the identity, the map and epilogue arguments follow.
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
+@IF_FLOAT64@               OpCapability Float64
                OpCapability VulkanMemoryModel
                OpCapability VulkanMemoryModelDeviceScope
+               OpCapability Int64
                OpCapability Linkage
        %glsl = OpExtInstImport "GLSL.std.450"
                OpMemoryModel PhysicalStorageBuffer64 Vulkan
@@ -28,13 +30,13 @@
                OpDecorate %group_id BuiltIn WorkgroupId
                OpDecorate %group_count BuiltIn NumWorkgroups
                OpDecorate %group_size SpecId 0
-               OpDecorate %element_pointer ArrayStride 4
+               OpDecorate %element_pointer ArrayStride @ELEMENT_BYTES@
                OpDecorate %argument_array ArrayStride 4
-               OpDecorate %partials_array ArrayStride 4
+               OpDecorate %partials_array ArrayStride @ELEMENT_BYTES@
                OpDecorate %scratch_type Block
                OpMemberDecorate %scratch_type 0 Offset 0
-               OpMemberDecorate %scratch_type 1 Offset 4
-               OpMemberDecorate %scratch_type 2 Offset 8
+               OpMemberDecorate %scratch_type 1 Offset @SCRATCH_RESULT_OFFSET@
+               OpMemberDecorate %scratch_type 2 Offset @SCRATCH_PARTIALS_OFFSET@
                OpDecorate %push_type Block
                OpMemberDecorate %push_type 0 Offset 0
                OpMemberDecorate %push_type 1 Offset 8
@@ -47,6 +49,10 @@
       %float = OpTypeFloat 32
         %int = OpTypeInt 32 1
        %uint = OpTypeInt 32 0
+     %uint64 = OpTypeInt 64 0
+@IF_INT64@      %int64 = OpTypeInt 64 1
+@IF_FLOAT64@     %double = OpTypeFloat 64
+     %uint_2 = OpTypeVector %uint 2
 %argument_count = OpConstant %uint 24
 %argument_array = OpTypeArray %uint %argument_count
      %uint_3 = OpTypeVector %uint 3
@@ -156,7 +162,11 @@
       %count = OpLoad %uint %count_member
 %identity_member = OpAccessChain %push_uint_pointer %push %argument_member_index %zero
 %identity_bits = OpLoad %uint %identity_member
-   %identity = OpBitcast %@ELEMENT@ %identity_bits
+@IF_32BIT@   %identity = OpBitcast %@ELEMENT@ %identity_bits
+@IF_64BIT@%identity_high_member = OpAccessChain %push_uint_pointer %push %argument_member_index %one
+@IF_64BIT@%identity_high_bits = OpLoad %uint %identity_high_member
+@IF_64BIT@%identity_words = OpCompositeConstruct %uint_2 %identity_bits %identity_high_bits
+@IF_64BIT@  %identity = OpBitcast %@ELEMENT@ %identity_words
 %group_offset = OpIMul %uint %group %group_size
       %start = OpIAdd %uint %group_offset %local
      %stride = OpIMul %uint %groups %group_size
@@ -169,7 +179,7 @@
                OpBranchConditional %scan_more %scan_body %scan_exit
   %scan_body = OpLabel
  %item_pointer = OpPtrAccessChain %element_pointer %input %index
-       %item = OpLoad %@ELEMENT@ %item_pointer Aligned 4
+       %item = OpLoad %@ELEMENT@ %item_pointer Aligned @ELEMENT_BYTES@
      %mapped = OpFunctionCall %@ELEMENT@ %fiat_operation %item
 %accumulator_next = OpFunctionCall %@ELEMENT@ %fiat_combine %accumulator %mapped
                OpBranch %scan_continue
@@ -183,7 +193,7 @@
                OpBranchConditional %is_first %publish %publish_done
     %publish = OpLabel
 %partial_slot = OpAccessChain %scratch_element_pointer %scratch %two %group
-               OpStore %partial_slot %group_value Aligned|NonPrivatePointer|MakePointerAvailable 4 %device
+               OpStore %partial_slot %group_value Aligned|NonPrivatePointer|MakePointerAvailable @ELEMENT_BYTES@ %device
      %ticket = OpAtomicIAdd %uint %counter_pointer %device %semantics_device %one
  %last_ticket = OpISub %uint %groups %one
 %ticket_last = OpIEqual %bool %ticket %last_ticket
@@ -206,7 +216,7 @@
                OpBranchConditional %gather_more %gather_body %gather_exit
 %gather_body = OpLabel
 %gather_slot = OpAccessChain %scratch_element_pointer %scratch %two %gather_index
-%gather_item = OpLoad %@ELEMENT@ %gather_slot Aligned|NonPrivatePointer|MakePointerVisible 4 %device
+%gather_item = OpLoad %@ELEMENT@ %gather_slot Aligned|NonPrivatePointer|MakePointerVisible @ELEMENT_BYTES@ %device
 %gather_accumulator_next = OpFunctionCall %@ELEMENT@ %fiat_combine %gather_accumulator %gather_item
                OpBranch %gather_continue
 %gather_continue = OpLabel
@@ -220,7 +230,7 @@
 %final = OpFunctionCall %@ELEMENT@ %fiat_epilogue %total
 %result_member = OpAccessChain %push_element_pointer %push %one
 %result_pointer = OpLoad %element_pointer %result_member
-               OpStore %result_pointer %final Aligned|NonPrivatePointer 4
+               OpStore %result_pointer %final Aligned|NonPrivatePointer @ELEMENT_BYTES@
                OpAtomicStore %counter_pointer %device %semantics_release %zero
                OpBranch %write_done
  %write_done = OpLabel

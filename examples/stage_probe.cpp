@@ -82,7 +82,7 @@ static_assert(
 static_assert(
   !fiat::archetype_stage<
     fiat::transform_stage<fiat::chain<fiat::bound_operation<fiat::square>>>,
-    double
+    std::int16_t
   >,
   "archetype stages take fiat scalars only");
 static_assert(

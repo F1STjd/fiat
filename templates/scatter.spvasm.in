@@ -1,4 +1,4 @@
-; fiat scatter template (SC1). @ELEMENT@ = float | int | uint.
+; fiat scatter template. @ELEMENT@ = float | int | uint | double | int64 | uint64.
 ; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
 ; Complete kernel (no Linkage) on the stage protocol: ports input, output, flags, indices,
 ; kept_count at 0, 8, 16, 24, 32, then count at 40 and first at 44.
@@ -9,13 +9,14 @@
 ; scatter is a permute stage and record rejects any two ports sharing an address.
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
+@IF_FLOAT64@               OpCapability Float64
                OpCapability Int64
                OpMemoryModel PhysicalStorageBuffer64 GLSL450
                OpEntryPoint GLCompute %main "fiat_scatter" %global_id %push
                OpExecutionModeId %main LocalSizeId %group_size %one %one
                OpDecorate %global_id BuiltIn GlobalInvocationId
                OpDecorate %group_size SpecId 0
-               OpDecorate %element_pointer ArrayStride 4
+               OpDecorate %element_pointer ArrayStride @ELEMENT_BYTES@
                OpDecorate %flag_pointer ArrayStride 4
                OpDecorate %push_type Block
                OpMemberDecorate %push_type 0 Offset 0
@@ -30,7 +31,10 @@
       %float = OpTypeFloat 32
         %int = OpTypeInt 32 1
        %uint = OpTypeInt 32 0
-      %ulong = OpTypeInt 64 0
+@IF_INT64@      %int64 = OpTypeInt 64 1
+@IF_FLOAT64@     %double = OpTypeFloat 64
+     %uint_2 = OpTypeVector %uint 2
+     %uint64 = OpTypeInt 64 0
      %uint_3 = OpTypeVector %uint 3
 %element_pointer = OpTypePointer PhysicalStorageBuffer %@ELEMENT@
 %flag_pointer = OpTypePointer PhysicalStorageBuffer %uint
@@ -79,11 +83,11 @@
 %input_member = OpAccessChain %push_element_pointer %push %zero
       %input = OpLoad %element_pointer %input_member
 %input_element = OpPtrAccessChain %element_pointer %input %index
-     %source = OpLoad %@ELEMENT@ %input_element Aligned 4
+     %source = OpLoad %@ELEMENT@ %input_element Aligned @ELEMENT_BYTES@
 %output_member = OpAccessChain %push_element_pointer %push %one
      %output = OpLoad %element_pointer %output_member
 %output_element = OpPtrAccessChain %element_pointer %output %destination
-               OpStore %output_element %source Aligned 4
+               OpStore %output_element %source Aligned @ELEMENT_BYTES@
                OpBranch %after_keep
  %after_keep = OpLabel
        %next = OpIAdd %uint %index %one

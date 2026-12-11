@@ -85,10 +85,7 @@ private:
 
 template<scalar Element>
 inline constexpr std::string_view scalar_name =
-  std::same_as<Element, float> ? "float"
-  : std::same_as<Element, std::int32_t>
-    ? "std::int32_t"
-    : "std::uint32_t";
+  properties_of(kind_of<Element>).name;
 
 template<std::size_t Position, scalar Expected, scalar Actual>
 consteval
@@ -123,7 +120,10 @@ template<class Stage, scalar Default>
 using graph_element = std::conditional_t<
   std::size_t {archetype_stage<Stage, float>} +
       std::size_t {archetype_stage<Stage, std::int32_t>} +
-      std::size_t {archetype_stage<Stage, std::uint32_t>} ==
+      std::size_t {archetype_stage<Stage, std::uint32_t>} +
+      std::size_t {archetype_stage<Stage, double>} +
+      std::size_t {archetype_stage<Stage, std::int64_t>} +
+      std::size_t {archetype_stage<Stage, std::uint64_t>} ==
     1UZ,
   typename std::conditional_t<
     archetype_stage<Stage, float>,
@@ -131,7 +131,19 @@ using graph_element = std::conditional_t<
     std::conditional_t<
       archetype_stage<Stage, std::int32_t>,
       std::int32_t,
-      std::uint32_t
+      std::conditional_t<
+        archetype_stage<Stage, std::uint32_t>,
+        std::uint32_t,
+        std::conditional_t<
+          archetype_stage<Stage, double>,
+          double,
+          std::conditional_t<
+            archetype_stage<Stage, std::int64_t>,
+            std::int64_t,
+            std::uint64_t
+          >
+        >
+      >
     >
   >,
   Default
@@ -1088,6 +1100,7 @@ repeat(PassBuilder build_pass)
 
 export
 template<
+  unsigned_scalar  KeyElement,
   std::uint32_t    Buckets,
   std::uint32_t    Companions = 0U,
   collective_path  Path       = device_chosen_t,
@@ -1112,7 +1125,10 @@ stable_bucket_partition_nodes(
 
   constexpr std::size_t tile_size {std::size_t {tile_group_size} * Items};
   const std::size_t     element_count {count};
-  const std::size_t     element_bytes {
+  const std::size_t     key_bytes {
+    std::saturating_mul(element_count, sizeof(KeyElement)),
+  };
+  const std::size_t value_bytes {
     std::saturating_mul(element_count, sizeof(std::uint32_t)),
   };
   const std::size_t tile_count {(element_count + tile_size - 1UZ) / tile_size};
@@ -1123,31 +1139,31 @@ stable_bucket_partition_nodes(
     std::saturating_mul(table_words, sizeof(std::uint32_t)),
   };
 
-  const graph_buffer<std::uint32_t> keys_input {
+  const graph_buffer<KeyElement> keys_input {
     .identity            = 0UZ,
     .allocation_identity = 0UZ,
-    .bytes               = element_bytes,
+    .bytes               = key_bytes,
     .region              = graph_buffer_region::external,
     .initially_available = true,
   };
   const graph_buffer<std::uint32_t> values_input {
     .identity            = 1UZ,
     .allocation_identity = 1UZ,
-    .bytes               = element_bytes,
+    .bytes               = value_bytes,
     .region              = graph_buffer_region::external,
     .initially_available = true,
   };
-  const graph_buffer<std::uint32_t> keys_output {
+  const graph_buffer<KeyElement> keys_output {
     .identity            = 2UZ,
     .allocation_identity = 2UZ,
-    .bytes               = element_bytes,
+    .bytes               = key_bytes,
     .region              = graph_buffer_region::external,
     .initially_available = false,
   };
   const graph_buffer<std::uint32_t> values_output {
     .identity            = 3UZ,
     .allocation_identity = 3UZ,
-    .bytes               = element_bytes,
+    .bytes               = value_bytes,
     .region              = graph_buffer_region::external,
     .initially_available = false,
   };
@@ -1223,12 +1239,68 @@ template<
   class... Arguments
 >
 consteval auto
+stable_bucket_partition_nodes(
+  std::uint32_t count, Key key, Arguments... arguments)
+{
+  return stable_bucket_partition_nodes<
+    std::uint32_t,
+    Buckets,
+    Companions,
+    Path,
+    Items,
+    ScanMethod
+  >(count, key, arguments...);
+}
+
+export
+template<
+  unsigned_scalar  KeyElement,
+  std::uint32_t    Buckets,
+  std::uint32_t    Companions = 0U,
+  collective_path  Path       = device_chosen_t,
+  std::uint32_t    Items      = default_items_per_invocation,
+  scan_method_path ScanMethod = device_chosen_t,
+  class Key,
+  class... Arguments
+>
+consteval auto
 stable_bucket_partition(std::uint32_t count, Key key, Arguments... arguments)
 {
   return std::apply(
     [](auto... nodes) -> auto { return make_graph(std::move(nodes)...); },
-    stable_bucket_partition_nodes<Buckets, Companions, Path, Items, ScanMethod>(
-      count, key, arguments...));
+    stable_bucket_partition_nodes<
+      KeyElement,
+      Buckets,
+      Companions,
+      Path,
+      Items,
+      ScanMethod
+    >(count, key, arguments...));
+}
+
+export
+template<
+  std::uint32_t    Buckets,
+  std::uint32_t    Companions = 0U,
+  collective_path  Path       = device_chosen_t,
+  std::uint32_t    Items      = default_items_per_invocation,
+  scan_method_path ScanMethod = device_chosen_t,
+  class Key,
+  class... Arguments
+>
+consteval auto
+stable_bucket_partition(std::uint32_t count, Key key, Arguments... arguments)
+{
+  return std::apply(
+    [](auto... nodes) -> auto { return make_graph(std::move(nodes)...); },
+    stable_bucket_partition_nodes<
+      std::uint32_t,
+      Buckets,
+      Companions,
+      Path,
+      Items,
+      ScanMethod
+    >(count, key, arguments...));
 }
 
 } // namespace fiat

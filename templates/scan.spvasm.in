@@ -1,4 +1,4 @@
-; fiat scan template. @ELEMENT@ = float | int | uint, @SCAN_EXCLUSIVE@ = OpConstantFalse
+; fiat scan template. @ELEMENT@ = float | int | uint | double | int64 | uint64, @SCAN_EXCLUSIVE@ = OpConstantFalse
 ; (inclusive) | OpConstantTrue (exclusive) (CMake configure_file).
 ; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
 ; The splicer replaces the Import declarations of %fiat_operation (map, T -> T),
@@ -18,11 +18,13 @@
 ; invocation that writes element i, and reads it before writing it; all cross-element data moves
 ; through workgroup memory or the context scratch, so output may be the input (in place).
 ; Push block (fiat stage protocol): input @0, output @8, scratch @16, count @24, first @28
-; (unused), argument words @32; word 0 is the identity, the map and epilogue arguments follow.
+; (unused), argument words @32; words 0 (and 1 for 8-byte elements) hold the identity, the map and epilogue arguments follow.
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
+@IF_FLOAT64@               OpCapability Float64
                OpCapability VulkanMemoryModel
                OpCapability VulkanMemoryModelDeviceScope
+               OpCapability Int64
                OpCapability Linkage
        %glsl = OpExtInstImport "GLSL.std.450"
                OpMemoryModel PhysicalStorageBuffer64 Vulkan
@@ -38,13 +40,13 @@
                OpDecorate %group_count BuiltIn NumWorkgroups
                OpDecorate %group_size SpecId 0
                OpDecorate %items SpecId 3
-               OpDecorate %element_pointer ArrayStride 4
+               OpDecorate %element_pointer ArrayStride @ELEMENT_BYTES@
                OpDecorate %argument_array ArrayStride 4
-               OpDecorate %partials_array ArrayStride 4
+               OpDecorate %partials_array ArrayStride @ELEMENT_BYTES@
                OpDecorate %scratch_type Block
                OpMemberDecorate %scratch_type 0 Offset 0
-               OpMemberDecorate %scratch_type 1 Offset 4
-               OpMemberDecorate %scratch_type 2 Offset 8
+               OpMemberDecorate %scratch_type 1 Offset @SCRATCH_RESULT_OFFSET@
+               OpMemberDecorate %scratch_type 2 Offset @SCRATCH_PARTIALS_OFFSET@
                OpDecorate %push_type Block
                OpMemberDecorate %push_type 0 Offset 0
                OpMemberDecorate %push_type 1 Offset 8
@@ -57,6 +59,10 @@
       %float = OpTypeFloat 32
         %int = OpTypeInt 32 1
        %uint = OpTypeInt 32 0
+     %uint64 = OpTypeInt 64 0
+@IF_INT64@      %int64 = OpTypeInt 64 1
+@IF_FLOAT64@     %double = OpTypeFloat 64
+     %uint_2 = OpTypeVector %uint 2
 %argument_count = OpConstant %uint 24
 %argument_array = OpTypeArray %uint %argument_count
      %uint_3 = OpTypeVector %uint 3
@@ -172,7 +178,11 @@
 %upsweep_count = OpLoad %uint %upsweep_count_member
 %upsweep_identity_member = OpAccessChain %push_uint_pointer %push %argument_member_index %zero
 %upsweep_identity_bits = OpLoad %uint %upsweep_identity_member
-%upsweep_identity = OpBitcast %@ELEMENT@ %upsweep_identity_bits
+@IF_32BIT@%upsweep_identity = OpBitcast %@ELEMENT@ %upsweep_identity_bits
+@IF_64BIT@%upsweep_identity_high_member = OpAccessChain %push_uint_pointer %push %argument_member_index %one
+@IF_64BIT@%upsweep_identity_high_bits = OpLoad %uint %upsweep_identity_high_member
+@IF_64BIT@%upsweep_identity_words = OpCompositeConstruct %uint_2 %upsweep_identity_bits %upsweep_identity_high_bits
+@IF_64BIT@%upsweep_identity = OpBitcast %@ELEMENT@ %upsweep_identity_words
 %upsweep_last_lane = OpISub %uint %group_size %one
 %upsweep_last_slot = OpAccessChain %shared_element_pointer %shared_values %upsweep_last_lane
 %upsweep_count_rounded = OpIAdd %uint %upsweep_count %upsweep_last_lane
@@ -201,7 +211,7 @@
                OpBranchConditional %upsweep_in_range %upsweep_load %upsweep_loaded
 %upsweep_load = OpLabel
 %upsweep_item_pointer = OpPtrAccessChain %element_pointer %upsweep_input %upsweep_index
-%upsweep_item = OpLoad %@ELEMENT@ %upsweep_item_pointer Aligned 4
+%upsweep_item = OpLoad %@ELEMENT@ %upsweep_item_pointer Aligned @ELEMENT_BYTES@
 %upsweep_mapped = OpFunctionCall %@ELEMENT@ %fiat_operation %upsweep_item
                OpBranch %upsweep_loaded
 %upsweep_loaded = OpLabel
@@ -221,7 +231,7 @@
                OpBranchConditional %upsweep_is_first %upsweep_publish %upsweep_publish_done
 %upsweep_publish = OpLabel
 %upsweep_partial_slot = OpAccessChain %scratch_element_pointer %upsweep_scratch %two %upsweep_group
-               OpStore %upsweep_partial_slot %upsweep_total Aligned|NonPrivatePointer|MakePointerAvailable 4 %device
+               OpStore %upsweep_partial_slot %upsweep_total Aligned|NonPrivatePointer|MakePointerAvailable @ELEMENT_BYTES@ %device
 %upsweep_ticket = OpAtomicIAdd %uint %upsweep_counter_pointer %device %semantics_device %one
 %upsweep_ticket_last = OpIEqual %bool %upsweep_ticket %upsweep_last_group
 %upsweep_flag_value = OpSelect %uint %upsweep_ticket_last %one %zero
@@ -249,7 +259,7 @@
                OpBranchConditional %upsweep_fold_more %upsweep_fold_body %upsweep_fold_exit
 %upsweep_fold_body = OpLabel
 %upsweep_fold_slot = OpAccessChain %scratch_element_pointer %upsweep_scratch %two %upsweep_fold_index
-%upsweep_fold_item = OpLoad %@ELEMENT@ %upsweep_fold_slot Aligned|NonPrivatePointer|MakePointerVisible 4 %device
+%upsweep_fold_item = OpLoad %@ELEMENT@ %upsweep_fold_slot Aligned|NonPrivatePointer|MakePointerVisible @ELEMENT_BYTES@ %device
 %upsweep_fold_is_first = OpIEqual %bool %upsweep_fold_index %upsweep_run_first
 %upsweep_fold_combined = OpFunctionCall %@ELEMENT@ %fiat_combine %upsweep_fold_total %upsweep_fold_item
 %upsweep_fold_total_next = OpSelect %@ELEMENT@ %upsweep_fold_is_first %upsweep_fold_item %upsweep_fold_combined
@@ -278,8 +288,8 @@
                OpBranchConditional %upsweep_write_more %upsweep_write_body %upsweep_write_exit
 %upsweep_write_body = OpLabel
 %upsweep_write_slot = OpAccessChain %scratch_element_pointer %upsweep_scratch %two %upsweep_write_index
-%upsweep_write_item = OpLoad %@ELEMENT@ %upsweep_write_slot Aligned|NonPrivatePointer|MakePointerVisible 4 %device
-               OpStore %upsweep_write_slot %upsweep_carry Aligned|NonPrivatePointer 4
+%upsweep_write_item = OpLoad %@ELEMENT@ %upsweep_write_slot Aligned|NonPrivatePointer|MakePointerVisible @ELEMENT_BYTES@ %device
+               OpStore %upsweep_write_slot %upsweep_carry Aligned|NonPrivatePointer @ELEMENT_BYTES@
 %upsweep_carry_next = OpFunctionCall %@ELEMENT@ %fiat_combine %upsweep_carry %upsweep_write_item
                OpBranch %upsweep_write_continue
 %upsweep_write_continue = OpLabel
@@ -291,7 +301,7 @@
 %upsweep_result = OpLabel
 %upsweep_grand_total = OpLoad %@ELEMENT@ %upsweep_last_slot NonPrivatePointer
 %upsweep_result_pointer = OpAccessChain %scratch_element_pointer %upsweep_scratch %one
-               OpStore %upsweep_result_pointer %upsweep_grand_total Aligned|NonPrivatePointer 4
+               OpStore %upsweep_result_pointer %upsweep_grand_total Aligned|NonPrivatePointer @ELEMENT_BYTES@
                OpAtomicStore %upsweep_counter_pointer %device %semantics_release %zero
                OpBranch %upsweep_result_done
 %upsweep_result_done = OpLabel
@@ -316,7 +326,11 @@
 %downsweep_count = OpLoad %uint %downsweep_count_member
 %downsweep_identity_member = OpAccessChain %push_uint_pointer %push %argument_member_index %zero
 %downsweep_identity_bits = OpLoad %uint %downsweep_identity_member
-%downsweep_identity = OpBitcast %@ELEMENT@ %downsweep_identity_bits
+@IF_32BIT@%downsweep_identity = OpBitcast %@ELEMENT@ %downsweep_identity_bits
+@IF_64BIT@%downsweep_identity_high_member = OpAccessChain %push_uint_pointer %push %argument_member_index %one
+@IF_64BIT@%downsweep_identity_high_bits = OpLoad %uint %downsweep_identity_high_member
+@IF_64BIT@%downsweep_identity_words = OpCompositeConstruct %uint_2 %downsweep_identity_bits %downsweep_identity_high_bits
+@IF_64BIT@%downsweep_identity = OpBitcast %@ELEMENT@ %downsweep_identity_words
 %downsweep_output_member = OpAccessChain %push_element_pointer %push %one
 %downsweep_output = OpLoad %element_pointer %downsweep_output_member
 %downsweep_last_lane = OpISub %uint %group_size %one
@@ -333,7 +347,7 @@
 %downsweep_after_tiles = OpIAdd %uint %downsweep_first_tile %downsweep_tiles_per_group
 %downsweep_end_tile = OpExtInst %uint %glsl UMin %downsweep_after_tiles %downsweep_tiles
 %downsweep_partial_slot = OpAccessChain %scratch_element_pointer %downsweep_scratch %two %downsweep_group
-%downsweep_seed = OpLoad %@ELEMENT@ %downsweep_partial_slot Aligned 4
+%downsweep_seed = OpLoad %@ELEMENT@ %downsweep_partial_slot Aligned @ELEMENT_BYTES@
 %downsweep_has_previous = OpUGreaterThan %bool %downsweep_local %zero
 %downsweep_previous_lane = OpISub %uint %downsweep_local %one
                OpBranch %downsweep_tile_header
@@ -351,7 +365,7 @@
                OpBranchConditional %downsweep_in_range %downsweep_load %downsweep_loaded
 %downsweep_load = OpLabel
 %downsweep_item_pointer = OpPtrAccessChain %element_pointer %downsweep_input %downsweep_index
-%downsweep_item = OpLoad %@ELEMENT@ %downsweep_item_pointer Aligned 4
+%downsweep_item = OpLoad %@ELEMENT@ %downsweep_item_pointer Aligned @ELEMENT_BYTES@
 %downsweep_mapped = OpFunctionCall %@ELEMENT@ %fiat_operation %downsweep_item
                OpBranch %downsweep_loaded
 %downsweep_loaded = OpLabel
@@ -381,7 +395,7 @@
 %downsweep_store = OpLabel
 %downsweep_final = OpFunctionCall %@ELEMENT@ %fiat_epilogue %downsweep_prefix
 %downsweep_output_pointer = OpPtrAccessChain %element_pointer %downsweep_output %downsweep_index
-               OpStore %downsweep_output_pointer %downsweep_final Aligned 4
+               OpStore %downsweep_output_pointer %downsweep_final Aligned @ELEMENT_BYTES@
                OpBranch %downsweep_stored
 %downsweep_stored = OpLabel
 %downsweep_carry_next = OpFunctionCall %@ELEMENT@ %fiat_combine %downsweep_carry %downsweep_tile_total

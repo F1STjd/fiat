@@ -64,14 +64,29 @@ inline constexpr std::array<scalar_kind, leaf_count_v<T>> leaf_kinds_v =
     return kinds;
   }();
 
+template<soa_element T>
+inline constexpr std::array<std::size_t, leaf_count_v<T>> leaf_bytes_v =
+  [] consteval {
+    std::array<std::size_t, leaf_count_v<T>> bytes {};
+    for (const auto index : std::views::indices(leaf_count_v<T>))
+    {
+      bytes[ index ] = properties_of(leaf_kinds_v<T>[ index ]).bytes;
+    }
+    return bytes;
+  }();
+
 export
 template<soa_element T>
 constexpr auto
 region_offset(std::uint32_t count, std::size_t leaf) -> std::uint64_t
 {
-  const auto stride =
-    static_cast<std::uint64_t>(align_up(count * 4UZ, soa_alignment));
-  return stride * static_cast<std::uint64_t>(leaf);
+  std::uint64_t offset {};
+  for (const auto index : std::views::indices(leaf))
+  {
+    offset += static_cast<std::uint64_t>(
+      align_up(std::size_t {count} * leaf_bytes_v<T>[ index ], soa_alignment));
+  }
+  return offset;
 }
 
 export
@@ -87,6 +102,9 @@ inline constexpr std::size_t leaf_count_v {};
 
 template<soa_element T>
 inline constexpr std::array<scalar_kind, 0UZ> leaf_kinds_v {};
+
+template<soa_element T>
+inline constexpr std::array<std::size_t, 0UZ> leaf_bytes_v {};
 
 template<soa_element T>
 constexpr
@@ -266,7 +284,8 @@ concept foreach_traceable =
 export
 template<class Operation, class... Arguments>
   requires (
-    (scalar<Arguments> && ...) && sizeof...(Arguments) <= argument_capacity)
+    (scalar<Arguments> && ...) &&
+    argument_words<std::tuple<Arguments...>> <= argument_capacity)
 constexpr auto
 for_each(Operation, Arguments... arguments)
   -> foreach_stage<bound_foreach<Operation, Arguments...>>
@@ -277,7 +296,7 @@ for_each(Operation, Arguments... arguments)
     "arguments: fiat::for_each(f, value)");
   static_assert(
     (scalar<Arguments> && ...),
-    "fiat::for_each arguments must be float, std::int32_t or std::uint32_t");
+    "fiat::for_each arguments must be a supported fiat::scalar");
   return {
     .arguments =
       typename arguments_of<bound_foreach<Operation, Arguments...>>::type {
@@ -336,10 +355,12 @@ bind_traced_arguments_impl(
   std::type_identity<std::tuple<Arguments...>>,
   std::index_sequence<Slots...>) -> std::tuple<value<Arguments>...>
 {
+  [[maybe_unused]]
+  constexpr auto offsets = argument_offsets<Arguments...>();
   return std::tuple<value<Arguments>...> {
     value<Arguments> {
       target,
-      target.emit_argument(kind_of<Arguments>, static_cast<std::uint32_t>(Slots))
+      target.emit_argument(kind_of<Arguments>, std::uint32_t {offsets[ Slots ]}),
     }...,
   };
 }
@@ -416,83 +437,102 @@ foreach_module() -> std::vector<std::uint32_t>
   static_assert(leaves > 0UZ && leaves <= soa_leaf_limit);
 
   const auto instructions = trace_foreach<Element, Operation>();
+  const bool needs_float64 =
+    std::ranges::any_of(
+      leaf_kinds_v<Element>,
+      [](scalar_kind kind) -> bool { return kind == scalar_kind::float64; }) ||
+    std::ranges::any_of(instructions, [](const instruction& item) -> bool {
+      return item.kind == scalar_kind::float64;
+    });
 
   std::uint32_t next_id {1U};
   const auto    advance_id = [ & ] -> std::uint32_t { return next_id++; };
 
-  const std::uint32_t id_void                  = advance_id();
-  const std::uint32_t id_bool                  = advance_id();
-  const std::uint32_t id_float                 = advance_id();
-  const std::uint32_t id_int                   = advance_id();
-  const std::uint32_t id_uint                  = advance_id();
-  const std::uint32_t id_ulong                 = advance_id();
-  const std::uint32_t id_uint3                 = advance_id();
-  const std::uint32_t id_argument_count        = advance_id();
-  const std::uint32_t id_argument_array        = advance_id();
-  const std::uint32_t id_push_type             = advance_id();
-  const std::uint32_t id_push_pointer          = advance_id();
-  const std::uint32_t id_push_ulong_pointer    = advance_id();
-  const std::uint32_t id_push_uint_pointer     = advance_id();
-  const std::uint32_t id_float_storage_pointer = advance_id();
-  const std::uint32_t id_int_storage_pointer   = advance_id();
-  const std::uint32_t id_uint_storage_pointer  = advance_id();
-  const std::uint32_t id_input_uint3_pointer   = advance_id();
-  const std::uint32_t id_main_type             = advance_id();
-  const std::uint32_t id_zero                  = advance_id();
-  const std::uint32_t id_one                   = advance_id();
-  const std::uint32_t id_two                   = advance_id();
-  const std::uint32_t id_three                 = advance_id();
-  const std::uint32_t id_four                  = advance_id();
-  const std::uint32_t id_alignment_minus_one   = advance_id();
-  const std::uint32_t id_align_mask            = advance_id();
-  const std::uint32_t id_group_size            = advance_id();
-  const std::uint32_t id_global_id             = advance_id();
-  const std::uint32_t id_push                  = advance_id();
-  const std::uint32_t id_main                  = advance_id();
-  const std::uint32_t id_entry                 = advance_id();
-  const std::uint32_t id_body                  = advance_id();
-  const std::uint32_t id_done                  = advance_id();
-  const std::uint32_t id_glsl                  = advance_id();
+  const std::uint32_t id_void                      = advance_id();
+  const std::uint32_t id_bool                      = advance_id();
+  const std::uint32_t id_float                     = advance_id();
+  const std::uint32_t id_int                       = advance_id();
+  const std::uint32_t id_uint                      = advance_id();
+  const std::uint32_t id_double                    = advance_id();
+  const std::uint32_t id_int64                     = advance_id();
+  const std::uint32_t id_ulong                     = advance_id();
+  const std::uint32_t id_uint_2                    = advance_id();
+  const std::uint32_t id_uint3                     = advance_id();
+  const std::uint32_t id_argument_count            = advance_id();
+  const std::uint32_t id_argument_array            = advance_id();
+  const std::uint32_t id_push_type                 = advance_id();
+  const std::uint32_t id_push_pointer              = advance_id();
+  const std::uint32_t id_push_ulong_pointer        = advance_id();
+  const std::uint32_t id_push_uint_pointer         = advance_id();
+  const std::uint32_t id_float_storage_pointer     = advance_id();
+  const std::uint32_t id_int_storage_pointer       = advance_id();
+  const std::uint32_t id_uint_storage_pointer      = advance_id();
+  const std::uint32_t id_double_storage_pointer    = advance_id();
+  const std::uint32_t id_int64_storage_pointer     = advance_id();
+  const std::uint32_t id_uint64_storage_pointer    = advance_id();
+  const std::uint32_t id_input_uint3_pointer       = advance_id();
+  const std::uint32_t id_main_type                 = advance_id();
+  const std::uint32_t id_zero                      = advance_id();
+  const std::uint32_t id_one                       = advance_id();
+  const std::uint32_t id_two                       = advance_id();
+  const std::uint32_t id_three                     = advance_id();
+  const std::uint32_t id_zero_ulong                = advance_id();
+  const std::uint32_t id_four_ulong                = advance_id();
+  const std::uint32_t id_eight_ulong               = advance_id();
+  const std::uint32_t id_alignment_minus_one_ulong = advance_id();
+  const std::uint32_t id_align_mask_ulong          = advance_id();
+  const std::uint32_t id_group_size                = advance_id();
+  const std::uint32_t id_global_id                 = advance_id();
+  const std::uint32_t id_push                      = advance_id();
+  const std::uint32_t id_main                      = advance_id();
+  const std::uint32_t id_entry                     = advance_id();
+  const std::uint32_t id_body                      = advance_id();
+  const std::uint32_t id_done                      = advance_id();
+  const std::uint32_t id_glsl                      = advance_id();
 
   std::array<std::uint32_t, soa_leaf_limit> id_leaf_pointer {};
   std::array<std::uint32_t, soa_leaf_limit> id_leaf_address {};
-  std::array<std::uint32_t, soa_leaf_limit> id_index_bytes {};
   std::array<std::uint32_t, soa_leaf_limit> id_index_bytes_ulong {};
-  std::array<std::uint32_t, soa_leaf_limit> id_region_uint {};
-  std::array<std::uint32_t, soa_leaf_limit> id_region_ulong {};
+  std::array<std::uint32_t, soa_leaf_limit> id_region_raw_ulong {};
+  std::array<std::uint32_t, soa_leaf_limit> id_region_rounded_ulong {};
+  std::array<std::uint32_t, soa_leaf_limit> id_region_aligned_ulong {};
+  std::array<std::uint32_t, soa_leaf_limit> id_running_offset_ulong {};
   std::array<std::uint32_t, soa_leaf_limit> id_base_plus {};
-  std::array<std::uint32_t, soa_leaf_limit> id_leaf_const {};
 
-  for (auto leaf : std::views::indices(leaves))
+  for (const auto leaf : std::views::indices(leaves))
   {
-    id_leaf_pointer[ leaf ]      = advance_id();
-    id_leaf_address[ leaf ]      = advance_id();
-    id_index_bytes[ leaf ]       = advance_id();
-    id_index_bytes_ulong[ leaf ] = advance_id();
-    id_region_uint[ leaf ]       = advance_id();
-    id_region_ulong[ leaf ]      = advance_id();
-    id_base_plus[ leaf ]         = advance_id();
-    id_leaf_const[ leaf ]        = advance_id();
+    id_leaf_pointer[ leaf ]         = advance_id();
+    id_leaf_address[ leaf ]         = advance_id();
+    id_index_bytes_ulong[ leaf ]    = advance_id();
+    id_region_raw_ulong[ leaf ]     = advance_id();
+    id_region_rounded_ulong[ leaf ] = advance_id();
+    id_region_aligned_ulong[ leaf ] = advance_id();
+    id_running_offset_ulong[ leaf ] = advance_id();
+    id_base_plus[ leaf ]            = advance_id();
   }
 
-  const std::uint32_t id_invocation             = advance_id();
-  const std::uint32_t id_invocation_x           = advance_id();
-  const std::uint32_t id_first_member           = advance_id();
-  const std::uint32_t id_first                  = advance_id();
-  const std::uint32_t id_index                  = advance_id();
-  const std::uint32_t id_count_member           = advance_id();
-  const std::uint32_t id_count                  = advance_id();
-  const std::uint32_t id_in_range               = advance_id();
-  const std::uint32_t id_base_member            = advance_id();
-  const std::uint32_t id_base                   = advance_id();
-  const std::uint32_t id_count_bytes            = advance_id();
-  const std::uint32_t id_count_bytes_rounded_up = advance_id();
-  const std::uint32_t id_stride                 = advance_id();
+  const std::uint32_t id_invocation   = advance_id();
+  const std::uint32_t id_invocation_x = advance_id();
+  const std::uint32_t id_first_member = advance_id();
+  const std::uint32_t id_first        = advance_id();
+  const std::uint32_t id_index        = advance_id();
+  const std::uint32_t id_index_ulong  = advance_id();
+  const std::uint32_t id_count_member = advance_id();
+  const std::uint32_t id_count        = advance_id();
+  const std::uint32_t id_count_ulong  = advance_id();
+  const std::uint32_t id_in_range     = advance_id();
+  const std::uint32_t id_base_member  = advance_id();
+  const std::uint32_t id_base         = advance_id();
 
   std::uint32_t trace_high {1U};
   for (const instruction& item : instructions)
   {
-    trace_high = std::max({trace_high, item.result, item.left, item.literal});
+    trace_high = std::max({trace_high, item.result, item.left, item.right});
+    if (item.code == operation::select)
+    {
+      trace_high =
+        std::max(trace_high, static_cast<std::uint32_t>(item.literal));
+    }
   }
   const std::uint32_t layout_offset {next_id - 1U};
   const std::uint32_t bound {next_id + trace_high};
@@ -509,8 +549,11 @@ foreach_module() -> std::vector<std::uint32_t>
     case scalar_kind::float32 : return id_float;
     case scalar_kind::int32   : return id_int;
     case scalar_kind::uint32  : return id_uint;
+    case scalar_kind::float64 : return id_double;
+    case scalar_kind::int64   : return id_int64;
+    case scalar_kind::uint64  : return id_ulong;
     }
-    return id_uint;
+    std::unreachable();
   };
 
   const auto pointer_of = [ & ](scalar_kind kind) -> std::uint32_t {
@@ -519,8 +562,11 @@ foreach_module() -> std::vector<std::uint32_t>
     case scalar_kind::float32 : return id_float_storage_pointer;
     case scalar_kind::int32   : return id_int_storage_pointer;
     case scalar_kind::uint32  : return id_uint_storage_pointer;
+    case scalar_kind::float64 : return id_double_storage_pointer;
+    case scalar_kind::int64   : return id_int64_storage_pointer;
+    case scalar_kind::uint64  : return id_uint64_storage_pointer;
     }
-    return id_uint_storage_pointer;
+    std::unreachable();
   };
 
   out.emit(
@@ -530,6 +576,13 @@ foreach_module() -> std::vector<std::uint32_t>
     {std::to_underlying(spirv::capability::physical_storage_buffer_addresses)});
   out.emit(
     spirv::opcode::capability, {std::to_underlying(spirv::capability::int64)});
+
+  if (needs_float64)
+  {
+    out.emit(
+      spirv::opcode::capability,
+      {std::to_underlying(spirv::capability::float64)});
+  }
 
   {
     auto                       name = spirv::literal_string("GLSL.std.450");
@@ -609,6 +662,30 @@ foreach_module() -> std::vector<std::uint32_t>
       std::to_underlying(spirv::decoration::array_stride),
       4U,
     });
+  if (needs_float64)
+  {
+    out.emit(
+      spirv::opcode::decorate,
+      {
+        id_double_storage_pointer,
+        std::to_underlying(spirv::decoration::array_stride),
+        8U,
+      });
+  }
+  out.emit(
+    spirv::opcode::decorate,
+    {
+      id_int64_storage_pointer,
+      std::to_underlying(spirv::decoration::array_stride),
+      8U,
+    });
+  out.emit(
+    spirv::opcode::decorate,
+    {
+      id_uint64_storage_pointer,
+      std::to_underlying(spirv::decoration::array_stride),
+      8U,
+    });
   out.emit(
     spirv::opcode::decorate,
     {
@@ -661,7 +738,10 @@ foreach_module() -> std::vector<std::uint32_t>
   out.emit(spirv::opcode::type_float, {id_float, 32U});
   out.emit(spirv::opcode::type_int, {id_int, 32U, 1U});
   out.emit(spirv::opcode::type_int, {id_uint, 32U, 0U});
+  if (needs_float64) { out.emit(spirv::opcode::type_float, {id_double, 64U}); }
+  out.emit(spirv::opcode::type_int, {id_int64, 64U, 1U});
   out.emit(spirv::opcode::type_int, {id_ulong, 64U, 0U});
+  out.emit(spirv::opcode::type_vector, {id_uint_2, id_uint, 2U});
   out.emit(spirv::opcode::type_vector, {id_uint3, id_uint, 3U});
   out.emit(spirv::opcode::constant, {id_uint, id_argument_count, 26U});
   out.emit(
@@ -711,6 +791,30 @@ foreach_module() -> std::vector<std::uint32_t>
       std::to_underlying(spirv::storage_class::physical_storage_buffer),
       id_uint,
     });
+  if (needs_float64)
+  {
+    out.emit(
+      spirv::opcode::type_pointer,
+      {
+        id_double_storage_pointer,
+        std::to_underlying(spirv::storage_class::physical_storage_buffer),
+        id_double,
+      });
+  }
+  out.emit(
+    spirv::opcode::type_pointer,
+    {
+      id_int64_storage_pointer,
+      std::to_underlying(spirv::storage_class::physical_storage_buffer),
+      id_int64,
+    });
+  out.emit(
+    spirv::opcode::type_pointer,
+    {
+      id_uint64_storage_pointer,
+      std::to_underlying(spirv::storage_class::physical_storage_buffer),
+      id_ulong,
+    });
   out.emit(
     spirv::opcode::type_pointer,
     {
@@ -724,17 +828,16 @@ foreach_module() -> std::vector<std::uint32_t>
   out.emit(spirv::opcode::constant, {id_uint, id_one, 1U});
   out.emit(spirv::opcode::constant, {id_uint, id_two, 2U});
   out.emit(spirv::opcode::constant, {id_uint, id_three, 3U});
-  out.emit(spirv::opcode::constant, {id_uint, id_four, 4U});
-  out.emit(spirv::opcode::constant, {id_uint, id_alignment_minus_one, 255U});
-  out.emit(spirv::opcode::constant, {id_uint, id_align_mask, 0xFF'FF'FF'00U});
+  out.emit(spirv::opcode::constant, {id_ulong, id_zero_ulong, 0U, 0U});
+  out.emit(spirv::opcode::constant, {id_ulong, id_four_ulong, 4U, 0U});
+  out.emit(spirv::opcode::constant, {id_ulong, id_eight_ulong, 8U, 0U});
+  out.emit(
+    spirv::opcode::constant,
+    {id_ulong, id_alignment_minus_one_ulong, 255U, 0U});
+  out.emit(
+    spirv::opcode::constant,
+    {id_ulong, id_align_mask_ulong, 0xFF'FF'FF'00U, 0xFF'FF'FF'FFU});
   out.emit(spirv::opcode::spec_constant, {id_uint, id_group_size, 256U});
-
-  for (auto leaf : std::views::indices(leaves))
-  {
-    out.emit(
-      spirv::opcode::constant,
-      {id_uint, id_leaf_const[ leaf ], static_cast<std::uint32_t>(leaf)});
-  }
 
   for (
     const instruction& item :
@@ -742,9 +845,24 @@ foreach_module() -> std::vector<std::uint32_t>
       return candidate.code == operation::constant;
     }))
   {
-    out.emit(
-      spirv::opcode::constant,
-      {type_of(item.kind), mapped_id(item.result), item.literal});
+    if (properties_of(item.kind).words == 2UZ)
+    {
+      const auto low  = static_cast<std::uint32_t>(item.literal);
+      const auto high = static_cast<std::uint32_t>(item.literal >> 32U);
+      out.emit(
+        spirv::opcode::constant,
+        {type_of(item.kind), mapped_id(item.result), low, high});
+    }
+    else
+    {
+      out.emit(
+        spirv::opcode::constant,
+        {
+          type_of(item.kind),
+          mapped_id(item.result),
+          static_cast<std::uint32_t>(item.literal),
+        });
+    }
   }
 
   out.emit(
@@ -798,45 +916,42 @@ foreach_module() -> std::vector<std::uint32_t>
     {id_push_ulong_pointer, id_base_member, id_push, id_zero});
   out.emit(spirv::opcode::load, {id_ulong, id_base, id_base_member});
 
-  out.emit(spirv::opcode::imul, {id_uint, id_count_bytes, id_count, id_four});
-  out.emit(
-    spirv::opcode::iadd,
-    {id_uint, id_count_bytes_rounded_up, id_count_bytes, id_alignment_minus_one});
-  out.emit(
-    spirv::opcode::bitwise_and,
-    {id_uint, id_stride, id_count_bytes_rounded_up, id_align_mask});
+  out.emit(spirv::opcode::uconvert, {id_ulong, id_count_ulong, id_count});
+  out.emit(spirv::opcode::uconvert, {id_ulong, id_index_ulong, id_index});
 
   std::size_t                               leaf_parameter {};
   std::array<std::uint32_t, soa_leaf_limit> id_store_pointer {};
+  std::uint32_t                             previous_offset_id {id_zero_ulong};
   for (const instruction& item : instructions)
   {
     if (item.code != operation::parameter) { continue; }
     if (leaf_parameter >= leaves) { continue; }
     const std::size_t   leaf {leaf_parameter++};
     const scalar_kind   kind {leaf_kinds_v<Element>[ leaf ]};
+    const auto          properties = properties_of(kind);
+    const std::uint32_t leaf_stride_id =
+      properties.bytes == 8UZ ? id_eight_ulong : id_four_ulong;
     const std::uint32_t destination {mapped_id(item.result)};
 
     out.emit(
+      spirv::opcode::iadd,
+      {
+        id_ulong,
+        id_base_plus[ leaf ],
+        id_base,
+        previous_offset_id,
+      });
+    out.emit(
       spirv::opcode::imul,
-      {id_uint, id_region_uint[ leaf ], id_stride, id_leaf_const[ leaf ]});
-    out.emit(
-      spirv::opcode::uconvert,
-      {id_ulong, id_region_ulong[ leaf ], id_region_uint[ leaf ]});
-    out.emit(
-      spirv::opcode::imul,
-      {id_uint, id_index_bytes[ leaf ], id_index, id_four});
-    out.emit(
-      spirv::opcode::uconvert,
-      {id_ulong, id_index_bytes_ulong[ leaf ], id_index_bytes[ leaf ]});
+      {id_ulong, id_index_bytes_ulong[ leaf ], id_index_ulong, leaf_stride_id});
     out.emit(
       spirv::opcode::iadd,
-      {id_ulong, id_base_plus[ leaf ], id_base, id_region_ulong[ leaf ]});
-    out.emit(
-      spirv::opcode::iadd,
-      {id_ulong,
+      {
+        id_ulong,
         id_leaf_address[ leaf ],
         id_base_plus[ leaf ],
-        id_index_bytes_ulong[ leaf ]});
+        id_index_bytes_ulong[ leaf ],
+      });
     out.emit(
       spirv::opcode::convert_u_to_ptr,
       {pointer_of(kind), id_leaf_pointer[ leaf ], id_leaf_address[ leaf ]});
@@ -848,8 +963,37 @@ foreach_module() -> std::vector<std::uint32_t>
         destination,
         id_leaf_pointer[ leaf ],
         spirv::memory_access_aligned,
-        4U,
+        static_cast<std::uint32_t>(properties.bytes),
       });
+
+    out.emit(
+      spirv::opcode::imul,
+      {id_ulong, id_region_raw_ulong[ leaf ], id_count_ulong, leaf_stride_id});
+    out.emit(
+      spirv::opcode::iadd,
+      {
+        id_ulong,
+        id_region_rounded_ulong[ leaf ],
+        id_region_raw_ulong[ leaf ],
+        id_alignment_minus_one_ulong,
+      });
+    out.emit(
+      spirv::opcode::bitwise_and,
+      {
+        id_ulong,
+        id_region_aligned_ulong[ leaf ],
+        id_region_rounded_ulong[ leaf ],
+        id_align_mask_ulong,
+      });
+    out.emit(
+      spirv::opcode::iadd,
+      {
+        id_ulong,
+        id_running_offset_ulong[ leaf ],
+        previous_offset_id,
+        id_region_aligned_ulong[ leaf ],
+      });
+    previous_offset_id = id_running_offset_ulong[ leaf ];
   }
 
   std::size_t                               result_leaf {};
@@ -886,17 +1030,12 @@ foreach_module() -> std::vector<std::uint32_t>
     }
     case operation::minimum :
     {
-      const auto instruction = [ & ] {
-        if (item.kind == scalar_kind::float32)
-        {
-          return spirv::glsl_std_450::fmin;
-        }
-        if (item.kind == scalar_kind::int32)
-        {
-          return spirv::glsl_std_450::smin;
-        }
-        return spirv::glsl_std_450::umin;
-      }();
+      const auto properties = properties_of(item.kind);
+      const auto instruction =
+        properties.floating ? spirv::glsl_std_450::fmin
+        : properties.signed_integer
+          ? spirv::glsl_std_450::smin
+          : spirv::glsl_std_450::umin;
       out.emit(
         spirv::opcode::ext_inst,
         {
@@ -911,17 +1050,12 @@ foreach_module() -> std::vector<std::uint32_t>
     }
     case operation::maximum :
     {
-      const auto instruction = [ & ] {
-        if (item.kind == scalar_kind::float32)
-        {
-          return spirv::glsl_std_450::fmax;
-        }
-        if (item.kind == scalar_kind::int32)
-        {
-          return spirv::glsl_std_450::smax;
-        }
-        return spirv::glsl_std_450::umax;
-      }();
+      const auto properties = properties_of(item.kind);
+      const auto instruction =
+        properties.floating ? spirv::glsl_std_450::fmax
+        : properties.signed_integer
+          ? spirv::glsl_std_450::smax
+          : spirv::glsl_std_450::umax;
       out.emit(
         spirv::opcode::ext_inst,
         {
@@ -937,7 +1071,7 @@ foreach_module() -> std::vector<std::uint32_t>
     case operation::abs :
     {
       const auto instruction =
-        item.kind == scalar_kind::float32
+        properties_of(item.kind).floating
           ? spirv::glsl_std_450::fabs
           : spirv::glsl_std_450::sabs;
       out.emit(
@@ -954,7 +1088,7 @@ foreach_module() -> std::vector<std::uint32_t>
     case operation::compare :
     {
       out.emit(
-        comparison_opcode(item.literal, item.kind),
+        comparison_opcode(static_cast<std::uint32_t>(item.literal), item.kind),
         {
           id_bool,
           mapped_id(item.result),
@@ -970,7 +1104,7 @@ foreach_module() -> std::vector<std::uint32_t>
         {
           type_of(item.kind),
           mapped_id(item.result),
-          mapped_id(item.literal),
+          mapped_id(static_cast<std::uint32_t>(item.literal)),
           mapped_id(item.left),
           mapped_id(item.right),
         });
@@ -1001,6 +1135,18 @@ foreach_module() -> std::vector<std::uint32_t>
         {id_uint, mapped_id(item.result), mapped_id(item.left)});
       break;
     }
+    case operation::argument_pack :
+    {
+      out.emit(
+        spirv::opcode::composite_construct,
+        {
+          id_uint_2,
+          mapped_id(item.result),
+          mapped_id(item.left),
+          mapped_id(item.right),
+        });
+      break;
+    }
     case operation::argument_cast :
     {
       out.emit(
@@ -1009,18 +1155,26 @@ foreach_module() -> std::vector<std::uint32_t>
       break;
     }
     case operation::uniform_load : break;
+    case operation::convert_unsigned :
+    {
+      out.emit(
+        spirv::opcode::uconvert,
+        {type_of(item.kind), mapped_id(item.result), mapped_id(item.left)});
+      break;
+    }
     }
   }
 
-  for (auto leaf : std::views::indices(leaves))
+  for (const auto leaf : std::views::indices(leaves))
   {
+    const auto bytes = properties_of(leaf_kinds_v<Element>[ leaf ]).bytes;
     out.emit(
       spirv::opcode::store,
       {
         id_store_pointer[ leaf ],
         id_result[ leaf ],
         spirv::memory_access_aligned,
-        4U,
+        static_cast<std::uint32_t>(bytes),
       });
   }
 
