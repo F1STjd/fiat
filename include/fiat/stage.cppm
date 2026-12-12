@@ -569,7 +569,7 @@ skeleton_words() -> std::span<const std::uint32_t>
       {
         return key_words<Element>(
           stable_scatter_subgroup_uint_words,
-          stable_scatter_subgroup_uint_words);
+          stable_scatter_subgroup_uint64_words);
       }
     }
   }
@@ -737,7 +737,7 @@ trace_splice() -> std::vector<instruction>
   }
   else if constexpr (Splice::point == splice_point::key)
   {
-    return detail::trace_from_slot<
+    return detail::trace_key<
       Element,
       operation_type,
       FirstSlot,
