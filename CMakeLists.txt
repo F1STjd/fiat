@@ -109,7 +109,9 @@ endfunction()
 
 foreach(ELEMENT IN ITEMS float int uint double int64 uint64)
   fiat_configure_element_tokens(${ELEMENT})
-  foreach(TEMPLATE IN ITEMS transform transform_with reduce scatter predicate)
+  foreach(
+    TEMPLATE IN ITEMS
+    transform transform_with reduce scatter predicate compact)
     fiat_add_template(${TEMPLATE}_${ELEMENT} ${TEMPLATE})
   endforeach()
   foreach(MODE IN ITEMS inclusive exclusive)
@@ -139,6 +141,7 @@ set(RECONVERGENCE_MODE SubgroupUniformControlFlowKHR)
 foreach(ELEMENT IN ITEMS float int uint double int64 uint64)
   fiat_configure_element_tokens(${ELEMENT})
   fiat_add_template(reduce_subgroup_${ELEMENT} reduce_subgroup)
+  fiat_add_template(compact_subgroup_${ELEMENT} compact_subgroup)
   foreach(MODE IN ITEMS inclusive exclusive)
     if(MODE STREQUAL "exclusive")
       set(SCAN_EXCLUSIVE OpConstantTrue)

@@ -74,6 +74,7 @@ export template<scalar Element>
 inline constexpr std::size_t partial_result_offset {sizeof(Element)};
 
 export inline constexpr std::size_t stable_scatter_argument_capacity {20UZ};
+export inline constexpr std::size_t compact_argument_capacity {22UZ};
 
 export inline constexpr std::string_view transform_entry {"fiat_transform"};
 
@@ -93,6 +94,7 @@ export inline constexpr std::uint32_t group_size_constant_id {};
 export inline constexpr std::string_view predicate_entry {"fiat_predicate"};
 
 export inline constexpr std::string_view scatter_entry {"fiat_scatter"};
+export inline constexpr std::string_view compact_entry {"fiat_compact"};
 
 export inline constexpr std::string_view histogram_entry {"fiat_histogram"};
 export inline constexpr std::string_view histogram_global_entry {
@@ -1283,5 +1285,152 @@ static_assert(
     float
   >,
   "the scan identity has the array's element type");
+
+export template<
+  class Predicate,
+  collective_path     Path   = device_chosen_t,
+  std::uint32_t       Items  = default_items_per_invocation,
+  compact_method_path Method = device_chosen_t
+>
+struct compact_stage
+{
+  static_assert(
+    Items >= 1U && Items <= items_per_invocation_limit,
+    "fiat::compact items per invocation must be between 1 and 32");
+  static_assert(
+    !forced_fused_compact<Method> || Items >= chained_scan_minimum_items,
+    "fiat::compact_stage with a forced fused compact needs at least 16 items "
+    "per invocation");
+
+  using predicate_type = Predicate;
+
+  static constexpr stage_class    kind {stage_class::permute};
+  static constexpr skeleton_kind  skeleton {skeleton_kind::compact};
+  static constexpr stage_schedule schedule {
+    .group_size           = tile_group_size,
+    .items_per_invocation = Items,
+    .collective           = collective_of<Path>,
+    .compact              = compact_method_of<Method>,
+  };
+  static constexpr std::array dispatches {
+    dispatch_rule {
+      .entry          = compact_entry,
+      .extent         = dispatch_extent::grid_stride,
+      .maximum_groups = detail::chained_group_limit,
+    },
+  };
+  static constexpr workspace_sizes workspace {
+    .scratch_bytes =
+      compact_method_of<Method> == compact_method::fused_single_pass
+        ? 0UZ
+        : detail::partial_scratch_bytes_for<std::uint32_t>,
+    .chained_bytes =
+      compact_method_of<Method> == compact_method::fallback_chain
+        ? detail::chained_scratch_bytes<default_items_per_invocation>
+      : compact_method_of<Method> == compact_method::fused_single_pass
+        ? detail::chained_scratch_bytes<Items>
+        : std::max(
+            detail::chained_scratch_bytes<Items>,
+            detail::chained_scratch_bytes<default_items_per_invocation>),
+  };
+  static constexpr std::size_t workspace_ports {1UZ};
+
+  template<scalar Element>
+  using ports = std::tuple<
+    port<Element, port_access::read>,
+    port<Element, port_access::write>,
+    port<std::uint32_t, port_access::write, 1U>
+  >;
+
+  using splices =
+    std::tuple<splice_operation<splice_point::predicate, Predicate>>;
+
+  typename arguments_of<Predicate>::type arguments {};
+};
+
+export
+template<
+  std::uint32_t Items = default_items_per_invocation,
+  class Predicate,
+  class... Arguments
+>
+constexpr auto
+compact(Predicate, Arguments... arguments) -> compact_stage<
+  bound_predicate<Predicate, Arguments...>,
+  device_chosen_t,
+  Items
+>
+{
+  static_assert(
+    std::is_empty_v<Predicate>,
+    "fiat::compact cannot read lambda captures; pass runtime values as "
+    "arguments: fiat::compact(predicate, value)");
+  static_assert(
+    (scalar<Arguments> && ...),
+    "fiat::compact arguments must be a supported fiat::scalar");
+  static_assert(
+    argument_words<std::tuple<Arguments...>> <= compact_argument_capacity,
+    "fiat::compact takes at most 22 runtime argument words");
+  return {.arguments = {arguments...}};
+}
+
+export
+template<
+  class Predicate,
+  class Existing,
+  std::uint32_t Items,
+  class CompactMethod,
+  collective_method Path
+>
+constexpr auto
+operator |(
+  compact_stage<Predicate, Existing, Items, CompactMethod> stage,
+  forced_path_t<Path>)
+  -> compact_stage<Predicate, forced_path_t<Path>, Items, CompactMethod>
+{ return {.arguments = std::move(stage.arguments)}; }
+
+export
+template<
+  class Predicate,
+  class Path,
+  std::uint32_t Items,
+  class ExistingMethod,
+  compact_method NewMethod
+>
+constexpr auto
+operator |(
+  compact_stage<Predicate, Path, Items, ExistingMethod> stage,
+  forced_compact_method_t<NewMethod>)
+  -> compact_stage<Predicate, Path, Items, forced_compact_method_t<NewMethod>>
+{ return {.arguments = std::move(stage.arguments)}; }
+
+export
+template<class Predicate, class Path, std::uint32_t Items, class CompactMethod>
+constexpr auto
+operator |(
+  compact_stage<Predicate, Path, Items, CompactMethod> stage, device_chosen_t)
+  -> compact_stage<Predicate, device_chosen_t, Items, device_chosen_t>
+{ return {.arguments = std::move(stage.arguments)}; }
+
+static_assert(
+  skeleton_push_of<compact_stage<bound_predicate<greater, float>>, float>.argument_offset() ==
+    40U,
+  "compact arguments start after input, output, kept_count, chained, count and "
+  "first");
+static_assert(
+  skeleton_push_of<compact_stage<bound_predicate<greater, float>>, float>.arguments ==
+    compact_argument_capacity,
+  "compact keeps 22 argument words after its four ports");
+static_assert(
+  dispatch_push_of<compact_stage<bound_predicate<greater, float>>, float>.argument_member() ==
+    6U,
+  "the compact template reads its argument words from push member 6");
+static_assert(
+  skeleton_push_of<compact_stage<bound_predicate<greater, double>>, double>.size() ==
+    128U,
+  "64-bit compact fits the 128-byte skeleton push block");
+static_assert(
+  !archetype_stage<compact_stage<bound_predicate<greater, std::uint32_t>>, float>,
+  "compact runtime arguments match the array element type");
 
 } // namespace fiat

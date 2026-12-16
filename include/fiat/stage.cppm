@@ -116,12 +116,55 @@ template<scan_method Method>
 inline constexpr std::optional<scan_method>
   scan_method_of<forced_scan_method_t<Method>> {Method};
 
+export enum class compact_method : std::uint8_t
+{
+  fallback_chain,
+  fused_single_pass,
+};
+
+export template<compact_method Method>
+struct forced_compact_method_t
+{
+  static constexpr compact_method method {Method};
+};
+
+export template<class Method>
+concept forced_fused_compact = std::same_as<
+  Method,
+  forced_compact_method_t<compact_method::fused_single_pass>
+>;
+
+export template<compact_method Method>
+inline constexpr forced_compact_method_t<Method> forced_compact_method {};
+
+template<class Path>
+inline constexpr bool is_compact_method_path {false};
+
+template<>
+inline constexpr bool is_compact_method_path<device_chosen_t> {true};
+
+template<compact_method Method>
+inline constexpr bool is_compact_method_path<forced_compact_method_t<Method>> {
+  true
+};
+
+export template<class Path>
+concept compact_method_path = is_compact_method_path<Path>;
+
+export template<compact_method_path Path>
+inline constexpr std::optional<compact_method> compact_method_of {};
+
+template<compact_method Method>
+inline constexpr std::optional<compact_method>
+  compact_method_of<forced_compact_method_t<Method>> {Method};
+
 export struct stage_schedule
 {
   std::uint32_t                    group_size {};
   std::uint32_t                    items_per_invocation {1U};
   std::optional<collective_method> collective;
   std::optional<scan_method>       scan;
+  std::optional<compact_method>    compact;
 };
 
 export enum class skeleton_kind : std::uint8_t
@@ -136,6 +179,7 @@ export enum class skeleton_kind : std::uint8_t
   stable_scatter,
   scatter,
   predicate,
+  compact,
 };
 
 export constexpr
@@ -147,7 +191,8 @@ supports_subgroup_collective(skeleton_kind skeleton) noexcept -> bool
          skeleton == skeleton_kind::exclusive_scan ||
          skeleton == skeleton_kind::histogram ||
          skeleton == skeleton_kind::tile_histogram ||
-         skeleton == skeleton_kind::stable_scatter;
+         skeleton == skeleton_kind::stable_scatter ||
+         skeleton == skeleton_kind::compact;
 }
 
 export constexpr
@@ -157,7 +202,8 @@ supports_tiling(skeleton_kind skeleton) noexcept -> bool
   return skeleton == skeleton_kind::tile_histogram ||
          skeleton == skeleton_kind::stable_scatter ||
          skeleton == skeleton_kind::inclusive_scan ||
-         skeleton == skeleton_kind::exclusive_scan;
+         skeleton == skeleton_kind::exclusive_scan ||
+         skeleton == skeleton_kind::compact;
 }
 
 export constexpr
@@ -548,6 +594,16 @@ skeleton_words() -> std::span<const std::uint32_t>
         scan_subgroup_exclusive_int64_words,
         scan_subgroup_exclusive_uint64_words);
     }
+    else if constexpr (Skeleton == skeleton_kind::compact)
+    {
+      return element_words<Element>(
+        compact_subgroup_float_words,
+        compact_subgroup_int_words,
+        compact_subgroup_uint_words,
+        compact_subgroup_double_words,
+        compact_subgroup_int64_words,
+        compact_subgroup_uint64_words);
+    }
     else
     {
       static_assert(
@@ -670,6 +726,16 @@ skeleton_words() -> std::span<const std::uint32_t>
       predicate_double_words,
       predicate_int64_words,
       predicate_uint64_words);
+  }
+  else if constexpr (Skeleton == skeleton_kind::compact)
+  {
+    return element_words<Element>(
+      compact_float_words,
+      compact_int_words,
+      compact_uint_words,
+      compact_double_words,
+      compact_int64_words,
+      compact_uint64_words);
   }
   else
   {
@@ -842,6 +908,10 @@ compile(const Stage&)
     Scan == scan_method::reduce_then_scan ||
       sizeof(Element) == sizeof(std::uint32_t),
     "fiat chained scan supports 4-byte elements only");
+  static_assert(
+    Stage::schedule.compact != compact_method::fallback_chain,
+    "fiat::compact with fallback_chain runs as predicate, exclusive_scan and "
+    "scatter, not a single SPIRV-V module");
   static_assert(
     Stage::schedule.group_size == 0U ||
       std::has_single_bit(Stage::schedule.group_size),

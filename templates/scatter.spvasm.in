@@ -4,6 +4,7 @@
 ; kept_count at 0, 8, 16, 24, 32, then count at 40 and first at 44.
 ; If flags[i] != 0, writes output[indices[i]] = input[i].
 ; The invocation with index + 1 == count writes kept_count[0] = indices[i] + flags[i].
+; count == 0: the invocation with index 0 writes kept_count[0] = 0.
 ; Invariant (one reader per element): an invocation reads input[i], flags[i] and indices[i]
 ; only. It writes output[indices[i]] when flags[i] != 0, which is a different index, so
 ; scatter is a permute stage and record rejects any two ports sharing an address.
@@ -66,7 +67,21 @@
       %count = OpLoad %uint %count_member
    %in_range = OpULessThan %bool %index %count
                OpSelectionMerge %done None
-               OpBranchConditional %in_range %body %done
+               OpBranchConditional %in_range %body %out_of_range
+%out_of_range = OpLabel
+   %is_empty = OpIEqual %bool %count %zero
+   %is_first = OpIEqual %bool %index %zero
+%writes_empty = OpLogicalAnd %bool %is_empty %is_first
+               OpSelectionMerge %skipped None
+               OpBranchConditional %writes_empty %write_empty %skipped
+%write_empty = OpLabel
+%empty_kept_member = OpAccessChain %push_flag_pointer %push %four
+%empty_kept_count = OpLoad %flag_pointer %empty_kept_member
+%empty_kept_element = OpPtrAccessChain %flag_pointer %empty_kept_count %zero
+               OpStore %empty_kept_element %zero Aligned 4
+               OpBranch %skipped
+    %skipped = OpLabel
+               OpBranch %done
        %body = OpLabel
 %flags_member = OpAccessChain %push_flag_pointer %push %two
       %flags = OpLoad %flag_pointer %flags_member

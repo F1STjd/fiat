@@ -41,6 +41,22 @@ constexpr auto scatter_float_words = fiat::compile<float>(fiat::scatter());
 constexpr auto scatter_int_words = fiat::compile<std::int32_t>(fiat::scatter());
 constexpr auto scatter_uint_words =
   fiat::compile<std::uint32_t>(fiat::scatter());
+constexpr auto compact_greater_float_words =
+  fiat::compile<float>(fiat::compact(fiat::greater {}, 0.0F));
+constexpr auto compact_greater_uint64_words = fiat::compile<std::uint64_t>(
+  fiat::compact(fiat::greater {}, std::uint64_t {0}));
+constexpr auto compact_greater_double_words =
+  fiat::compile<double>(fiat::compact(fiat::greater {}, 0.0));
+constexpr auto compact_subgroup_greater_float_words = fiat::compile<float>(
+  fiat::compact(fiat::greater {}, 0.0F) |
+  fiat::forced_path<fiat::collective_method::subgroup>);
+constexpr auto compact_subgroup_greater_uint64_words = fiat::compile<
+  std::uint64_t
+>(fiat::compact(fiat::greater {}, std::uint64_t {0}) |
+  fiat::forced_path<fiat::collective_method::subgroup>);
+constexpr auto compact_forced_fused_words = fiat::compile<std::uint32_t>(
+  fiat::compact(fiat::not_equal {}, 0U) |
+  fiat::forced_compact_method<fiat::compact_method::fused_single_pass>);
 
 auto
 main() -> int
@@ -78,7 +94,21 @@ main() -> int
       output / "predicate_not_equal_uint.spv", not_equal_uint_words) &&
     fiat::write_spirv(output / "scatter_float.spv", scatter_float_words) &&
     fiat::write_spirv(output / "scatter_int.spv", scatter_int_words) &&
-    fiat::write_spirv(output / "scatter_uint.spv", scatter_uint_words);
+    fiat::write_spirv(output / "scatter_uint.spv", scatter_uint_words) &&
+    fiat::write_spirv(
+      output / "compact_greater_float.spv", compact_greater_float_words) &&
+    fiat::write_spirv(
+      output / "compact_greater_uint64.spv", compact_greater_uint64_words) &&
+    fiat::write_spirv(
+      output / "compact_greater_double.spv", compact_greater_double_words) &&
+    fiat::write_spirv(
+      output / "compact_subgroup_greater_float.spv",
+      compact_subgroup_greater_float_words) &&
+    fiat::write_spirv(
+      output / "compact_subgroup_greater_uint64.spv",
+      compact_subgroup_greater_uint64_words) &&
+    fiat::write_spirv(
+      output / "compact_forced_fused.spv", compact_forced_fused_words);
 
   return written ? 0 : 1;
 }

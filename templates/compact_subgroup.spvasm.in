@@ -1,0 +1,733 @@
+; fiat compact subgroup template (fused single-pass compact, Decoupled Fallback look-back).
+; @ELEMENT@ = float | int | uint | double | int64 | uint64 (CMake configure_file).
+; @RECONVERGENCE_EXTENSION@ / @RECONVERGENCE_MODE@ = SPV_KHR_subgroup_uniform_control_flow /
+; SubgroupUniformControlFlowKHR or SPV_KHR_maximal_reconvergence / MaximallyReconvergesKHR.
+; Same algorithm as compact.spvasm.in; the tile ranks its kept elements with subgroup ballots
+; (contract: group_size multiple of SubgroupSize, REQUIRE_FULL_SUBGROUPS).
+; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
+; The splicer replaces the Import declaration of %fiat_predicate (T -> bool) with the traced
+; definition, and removes OpCapability Linkage plus the LinkageAttributes decoration.
+; One dispatch fiat_compact: persistent workgroups, tile = group_size * items (SpecId 3), tile ids
+; from the counter in chained member 0, per-tile split-word state in chained member 1 (2 words per
+; tile, payload = kept count of the tile or its inclusive prefix). The chained region is zeroed by
+; vkCmdFillBuffer before every dispatch. SpecIds: 0 group size, 3 items, 5 spin_limit (64),
+; 6-8 adversarial testing hook.
+; Push block (fiat stage protocol): input @0, output @8, kept_count @16, chained @24, count @32,
+; first @36 (unused), predicate argument words @40.
+; Writes the kept elements of input to output in input order and kept_count[0] = kept total.
+; count == 0 writes kept_count[0] = 0. Output must not alias input (a fallback rereads a stalled
+; tile that its owner may already have written); Vulkan-pp rejects in-place fused compact.
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability VulkanMemoryModel
+               OpCapability VulkanMemoryModelDeviceScope
+               OpCapability GroupNonUniform
+               OpCapability GroupNonUniformBallot
+               OpCapability GroupNonUniformShuffle
+               OpCapability GroupNonUniformShuffleRelative
+@IF_FLOAT64@               OpCapability Float64
+               OpCapability Int64
+               OpCapability Linkage
+               OpExtension "@RECONVERGENCE_EXTENSION@"
+       %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel PhysicalStorageBuffer64 Vulkan
+               OpEntryPoint GLCompute %main "fiat_compact" %group_id %group_count %subgroup_size %subgroup_count %subgroup_id %subgroup_lane %lane_less_mask %push %shared_subgroups %shared_flag %shared_tile %shared_fallback %shared_prefix
+               OpExecutionModeId %main LocalSizeId %group_size %one %one
+               OpExecutionMode %main @RECONVERGENCE_MODE@
+               OpDecorate %fiat_predicate LinkageAttributes "fiat_predicate" Import
+               OpDecorate %group_id BuiltIn WorkgroupId
+               OpDecorate %group_count BuiltIn NumWorkgroups
+               OpDecorate %subgroup_size BuiltIn SubgroupSize
+               OpDecorate %subgroup_count BuiltIn NumSubgroups
+               OpDecorate %subgroup_id BuiltIn SubgroupId
+               OpDecorate %subgroup_lane BuiltIn SubgroupLocalInvocationId
+               OpDecorate %lane_less_mask BuiltIn SubgroupLtMask
+               OpDecorate %group_size SpecId 0
+               OpDecorate %items SpecId 3
+               OpDecorate %spin_limit SpecId 5
+               OpDecorate %adversarial_block_rate SpecId 6
+               OpDecorate %adversarial_mode SpecId 7
+               OpDecorate %adversarial_reverse_tiles SpecId 8
+               OpDecorate %element_pointer ArrayStride @ELEMENT_BYTES@
+               OpDecorate %flag_pointer ArrayStride 4
+               OpDecorate %argument_array ArrayStride 4
+               OpDecorate %state_array ArrayStride 4
+               OpDecorate %chained_type Block
+               OpMemberDecorate %chained_type 0 Offset 0
+               OpMemberDecorate %chained_type 1 Offset 4
+               OpDecorate %push_type Block
+               OpMemberDecorate %push_type 0 Offset 0
+               OpMemberDecorate %push_type 1 Offset 8
+               OpMemberDecorate %push_type 2 Offset 16
+               OpMemberDecorate %push_type 3 Offset 24
+               OpMemberDecorate %push_type 4 Offset 32
+               OpMemberDecorate %push_type 5 Offset 36
+               OpMemberDecorate %push_type 6 Offset 40
+       %void = OpTypeVoid
+       %bool = OpTypeBool
+      %float = OpTypeFloat 32
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+@IF_INT64@      %int64 = OpTypeInt 64 1
+@IF_FLOAT64@     %double = OpTypeFloat 64
+     %uint_2 = OpTypeVector %uint 2
+     %uint64 = OpTypeInt 64 0
+%argument_count = OpConstant %uint 22
+%argument_array = OpTypeArray %uint %argument_count
+     %uint_3 = OpTypeVector %uint 3
+     %uint_4 = OpTypeVector %uint 4
+%element_pointer = OpTypePointer PhysicalStorageBuffer %@ELEMENT@
+%flag_pointer = OpTypePointer PhysicalStorageBuffer %uint
+%state_array = OpTypeRuntimeArray %uint
+%chained_type = OpTypeStruct %uint %state_array
+%chained_pointer = OpTypePointer PhysicalStorageBuffer %chained_type
+%chained_uint_pointer = OpTypePointer PhysicalStorageBuffer %uint
+  %push_type = OpTypeStruct %element_pointer %element_pointer %flag_pointer %chained_pointer %uint %uint %argument_array
+%push_pointer = OpTypePointer PushConstant %push_type
+%push_uint_pointer = OpTypePointer PushConstant %uint
+%push_element_pointer = OpTypePointer PushConstant %element_pointer
+%push_flag_pointer = OpTypePointer PushConstant %flag_pointer
+%push_chained_pointer = OpTypePointer PushConstant %chained_pointer
+%input_uint_3_pointer = OpTypePointer Input %uint_3
+%input_uint_pointer = OpTypePointer Input %uint
+%input_uint_4_pointer = OpTypePointer Input %uint_4
+%main_type = OpTypeFunction %void
+%predicate_type = OpTypeFunction %bool %@ELEMENT@
+%scan_type = OpTypeFunction %uint %uint
+%spin_type = OpTypeFunction %void %uint
+%publish_type = OpTypeFunction %void %uint %uint %uint
+       %zero = OpConstant %uint 0
+        %one = OpConstant %uint 1
+        %two = OpConstant %uint 2
+      %three = OpConstant %uint 3
+     %device = OpConstant %uint 1
+  %workgroup = OpConstant %uint 2
+   %subgroup = OpConstant %uint 3
+%semantics_workgroup = OpConstant %uint 24840
+%semantics_device = OpConstant %uint 72
+      %four = OpConstant %uint 4
+       %five = OpConstant %uint 5
+   %sixteen = OpConstant %uint 16
+    %thirty = OpConstant %uint 30
+%ninety_nine = OpConstant %uint 99
+   %hundred = OpConstant %uint 100
+  %half_mask = OpConstant %uint 65535
+%state_aggregate = OpConstant %uint 1073741824
+%state_inclusive = OpConstant %uint 2147483648
+    %relaxed = OpConstant %uint 0
+      %false = OpConstantFalse %bool
+      %items = OpSpecConstant %uint 16
+ %spin_limit = OpSpecConstant %uint 64
+%adversarial_block_rate = OpSpecConstant %uint @ADVERSARIAL_BLOCK_RATE@
+%adversarial_mode = OpSpecConstant %uint @ADVERSARIAL_MODE@
+%adversarial_reverse_tiles = OpSpecConstant %uint @ADVERSARIAL_REVERSE_TILES@
+%adversarial_spins = OpSpecConstantOp %uint IMul %spin_limit %four
+ %group_size = OpSpecConstant %uint 256
+ %tile_size = OpSpecConstantOp %uint IMul %group_size %items
+%value_array = OpTypeArray %@ELEMENT@ %items
+%rank_array = OpTypeArray %uint %items
+%function_value_array_pointer = OpTypePointer Function %value_array
+%function_rank_array_pointer = OpTypePointer Function %rank_array
+%function_element_pointer = OpTypePointer Function %@ELEMENT@
+%function_uint_pointer = OpTypePointer Function %uint
+%shared_array = OpTypeArray %uint %group_size
+%shared_array_pointer = OpTypePointer Workgroup %shared_array
+%shared_uint_pointer = OpTypePointer Workgroup %uint
+   %group_id = OpVariable %input_uint_3_pointer Input
+%group_count = OpVariable %input_uint_3_pointer Input
+%subgroup_size = OpVariable %input_uint_pointer Input
+%subgroup_count = OpVariable %input_uint_pointer Input
+%subgroup_id = OpVariable %input_uint_pointer Input
+%subgroup_lane = OpVariable %input_uint_pointer Input
+%lane_less_mask = OpVariable %input_uint_4_pointer Input
+       %push = OpVariable %push_pointer PushConstant
+%shared_subgroups = OpVariable %shared_array_pointer Workgroup
+%shared_flag = OpVariable %shared_uint_pointer Workgroup
+%shared_tile = OpVariable %shared_uint_pointer Workgroup
+%shared_fallback = OpVariable %shared_uint_pointer Workgroup
+%shared_prefix = OpVariable %shared_uint_pointer Workgroup
+%fiat_predicate = OpFunction %bool None %predicate_type
+%predicate_parameter = OpFunctionParameter %@ELEMENT@
+               OpFunctionEnd
+; Adversarial delay: spin_limit * 4 relaxed atomic loads of state word %spin_word.
+       %spin = OpFunction %void None %spin_type
+  %spin_word = OpFunctionParameter %uint
+ %spin_entry = OpLabel
+%spin_chained_member = OpAccessChain %push_chained_pointer %push %three
+%spin_chained = OpLoad %chained_pointer %spin_chained_member
+%spin_pointer = OpAccessChain %chained_uint_pointer %spin_chained %one %spin_word
+               OpBranch %spin_header
+%spin_header = OpLabel
+ %spin_count = OpPhi %uint %zero %spin_entry %spin_count_next %spin_continue
+  %spin_more = OpULessThan %bool %spin_count %adversarial_spins
+               OpLoopMerge %spin_exit %spin_continue None
+               OpBranchConditional %spin_more %spin_body %spin_exit
+  %spin_body = OpLabel
+%spin_observed = OpAtomicLoad %uint %spin_pointer %device %relaxed
+               OpBranch %spin_continue
+%spin_continue = OpLabel
+%spin_count_next = OpIAdd %uint %spin_count %one
+               OpBranch %spin_header
+  %spin_exit = OpLabel
+               OpReturn
+               OpFunctionEnd
+; Publishes (state | half) into both words of %publish_tile with Device-scope relaxed OpAtomicUMax,
+; so a later inclusive word always wins over an aggregate word of the same tile.
+    %publish = OpFunction %void None %publish_type
+%publish_tile = OpFunctionParameter %uint
+%publish_state = OpFunctionParameter %uint
+%publish_value = OpFunctionParameter %uint
+%publish_entry = OpLabel
+%publish_chained_member = OpAccessChain %push_chained_pointer %push %three
+%publish_chained = OpLoad %chained_pointer %publish_chained_member
+%publish_low_index = OpIMul %uint %publish_tile %two
+%publish_high_index = OpIAdd %uint %publish_low_index %one
+%publish_low_pointer = OpAccessChain %chained_uint_pointer %publish_chained %one %publish_low_index
+%publish_high_pointer = OpAccessChain %chained_uint_pointer %publish_chained %one %publish_high_index
+%publish_low_half = OpBitwiseAnd %uint %publish_value %half_mask
+%publish_high_half = OpShiftRightLogical %uint %publish_value %sixteen
+%publish_low_word = OpBitwiseOr %uint %publish_state %publish_low_half
+%publish_high_word = OpBitwiseOr %uint %publish_state %publish_high_half
+%publish_low_old = OpAtomicUMax %uint %publish_low_pointer %device %relaxed %publish_low_word
+%publish_high_old = OpAtomicUMax %uint %publish_high_pointer %device %relaxed %publish_high_word
+               OpReturn
+               OpFunctionEnd
+; Sum of four ballot words' bit counts.
+; Counts the kept elements of tile %tile_count_tile with subgroup ballots. Stores nothing in
+; function arrays, so the owner's cached values and ranks survive a fallback.
+ %tile_count = OpFunction %uint None %scan_type
+%tile_count_tile = OpFunctionParameter %uint
+%tile_count_entry = OpLabel
+%tile_count_subgroup_size = OpLoad %uint %subgroup_size
+%tile_count_subgroup_count = OpLoad %uint %subgroup_count
+%tile_count_subgroup_id = OpLoad %uint %subgroup_id
+%tile_count_lane = OpLoad %uint %subgroup_lane
+%tile_count_less_mask = OpLoad %uint_4 %lane_less_mask
+%tile_count_input_member = OpAccessChain %push_element_pointer %push %zero
+%tile_count_input = OpLoad %element_pointer %tile_count_input_member
+%tile_count_count_member = OpAccessChain %push_uint_pointer %push %four
+%tile_count_count = OpLoad %uint %tile_count_count_member
+%tile_count_base = OpIMul %uint %tile_count_tile %tile_size
+%tile_count_local_base = OpIMul %uint %tile_count_subgroup_id %tile_count_subgroup_size
+%tile_count_local = OpIAdd %uint %tile_count_local_base %tile_count_lane
+%tile_count_first_subgroup = OpIEqual %bool %tile_count_subgroup_id %zero
+%tile_count_lane_zero = OpIEqual %bool %tile_count_lane %zero
+%tile_count_width = OpExtInst %uint %glsl UMin %group_size %tile_count_subgroup_size
+               OpBranch %tile_count_header
+%tile_count_header = OpLabel
+%tile_count_round = OpPhi %uint %zero %tile_count_entry %tile_count_round_next %tile_count_continue
+%tile_count_running = OpPhi %uint %zero %tile_count_entry %tile_count_running_next %tile_count_continue
+%tile_count_more = OpULessThan %bool %tile_count_round %items
+               OpLoopMerge %tile_count_exit %tile_count_continue None
+               OpBranchConditional %tile_count_more %tile_count_body %tile_count_exit
+%tile_count_body = OpLabel
+%tile_count_round_base = OpIMul %uint %tile_count_round %group_size
+%tile_count_offset = OpIAdd %uint %tile_count_round_base %tile_count_local
+%tile_count_index = OpIAdd %uint %tile_count_base %tile_count_offset
+%tile_count_in_range = OpULessThan %bool %tile_count_index %tile_count_count
+               OpSelectionMerge %tile_count_tested None
+               OpBranchConditional %tile_count_in_range %tile_count_test %tile_count_tested
+%tile_count_test = OpLabel
+%tile_count_element = OpPtrAccessChain %element_pointer %tile_count_input %tile_count_index
+%tile_count_value = OpLoad %@ELEMENT@ %tile_count_element Aligned @ELEMENT_BYTES@
+%tile_count_tested_keep = OpFunctionCall %bool %fiat_predicate %tile_count_value
+               OpBranch %tile_count_tested
+%tile_count_tested = OpLabel
+%tile_count_keep = OpPhi %bool %tile_count_tested_keep %tile_count_test %false %tile_count_body
+%tile_count_ballot = OpGroupNonUniformBallot %uint_4 %subgroup %tile_count_keep
+%tile_count_ballot_x = OpCompositeExtract %uint %tile_count_ballot 0
+%tile_count_ballot_y = OpCompositeExtract %uint %tile_count_ballot 1
+%tile_count_ballot_z = OpCompositeExtract %uint %tile_count_ballot 2
+%tile_count_ballot_w = OpCompositeExtract %uint %tile_count_ballot 3
+%tile_count_count_x = OpBitCount %uint %tile_count_ballot_x
+%tile_count_count_y = OpBitCount %uint %tile_count_ballot_y
+%tile_count_count_z = OpBitCount %uint %tile_count_ballot_z
+%tile_count_count_w = OpBitCount %uint %tile_count_ballot_w
+%tile_count_count_xy = OpIAdd %uint %tile_count_count_x %tile_count_count_y
+%tile_count_count_zw = OpIAdd %uint %tile_count_count_z %tile_count_count_w
+%tile_count_subgroup_total = OpIAdd %uint %tile_count_count_xy %tile_count_count_zw
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+               OpSelectionMerge %tile_count_stored None
+               OpBranchConditional %tile_count_lane_zero %tile_count_store %tile_count_stored
+%tile_count_store = OpLabel
+%tile_count_store_slot = OpAccessChain %shared_uint_pointer %shared_subgroups %tile_count_subgroup_id
+               OpStore %tile_count_store_slot %tile_count_subgroup_total NonPrivatePointer
+               OpBranch %tile_count_stored
+%tile_count_stored = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+               OpSelectionMerge %tile_count_summed None
+               OpBranchConditional %tile_count_first_subgroup %tile_count_sum %tile_count_summed
+%tile_count_sum = OpLabel
+               OpBranch %tile_count_chunk_header
+%tile_count_chunk_header = OpLabel
+%tile_count_chunk_base = OpPhi %uint %zero %tile_count_sum %tile_count_chunk_base_next %tile_count_chunk_continue
+%tile_count_chunk_carry = OpPhi %uint %zero %tile_count_sum %tile_count_chunk_carry_next %tile_count_chunk_continue
+%tile_count_chunk_more = OpULessThan %bool %tile_count_chunk_base %tile_count_subgroup_count
+               OpLoopMerge %tile_count_chunk_exit %tile_count_chunk_continue None
+               OpBranchConditional %tile_count_chunk_more %tile_count_chunk_body %tile_count_chunk_exit
+%tile_count_chunk_body = OpLabel
+%tile_count_chunk_index = OpIAdd %uint %tile_count_chunk_base %tile_count_lane
+%tile_count_chunk_valid = OpULessThan %bool %tile_count_chunk_index %tile_count_subgroup_count
+%tile_count_chunk_slot = OpAccessChain %shared_uint_pointer %shared_subgroups %tile_count_chunk_index
+               OpSelectionMerge %tile_count_chunk_loaded None
+               OpBranchConditional %tile_count_chunk_valid %tile_count_chunk_load %tile_count_chunk_loaded
+%tile_count_chunk_load = OpLabel
+%tile_count_chunk_item = OpLoad %uint %tile_count_chunk_slot NonPrivatePointer
+               OpBranch %tile_count_chunk_loaded
+%tile_count_chunk_loaded = OpLabel
+%tile_count_chunk_value = OpPhi %uint %tile_count_chunk_item %tile_count_chunk_load %zero %tile_count_chunk_body
+               OpBranch %tile_count_inner_header
+%tile_count_inner_header = OpLabel
+%tile_count_inner_offset = OpPhi %uint %one %tile_count_chunk_loaded %tile_count_inner_offset_next %tile_count_inner_continue
+%tile_count_inner_current = OpPhi %uint %tile_count_chunk_value %tile_count_chunk_loaded %tile_count_inner_current_next %tile_count_inner_continue
+%tile_count_inner_more = OpULessThan %bool %tile_count_inner_offset %tile_count_width
+               OpLoopMerge %tile_count_inner_exit %tile_count_inner_continue None
+               OpBranchConditional %tile_count_inner_more %tile_count_inner_body %tile_count_inner_exit
+%tile_count_inner_body = OpLabel
+%tile_count_inner_peer = OpGroupNonUniformShuffleUp %uint %subgroup %tile_count_inner_current %tile_count_inner_offset
+%tile_count_inner_active = OpUGreaterThanEqual %bool %tile_count_lane %tile_count_inner_offset
+%tile_count_inner_merged = OpIAdd %uint %tile_count_inner_peer %tile_count_inner_current
+%tile_count_inner_current_next = OpSelect %uint %tile_count_inner_active %tile_count_inner_merged %tile_count_inner_current
+               OpBranch %tile_count_inner_continue
+%tile_count_inner_continue = OpLabel
+%tile_count_inner_offset_next = OpShiftLeftLogical %uint %tile_count_inner_offset %one
+               OpBranch %tile_count_inner_header
+%tile_count_inner_exit = OpLabel
+%tile_count_chunk_scanned = OpIAdd %uint %tile_count_chunk_carry %tile_count_inner_current
+               OpSelectionMerge %tile_count_chunk_stored None
+               OpBranchConditional %tile_count_chunk_valid %tile_count_chunk_store %tile_count_chunk_stored
+%tile_count_chunk_store = OpLabel
+               OpStore %tile_count_chunk_slot %tile_count_chunk_scanned NonPrivatePointer
+               OpBranch %tile_count_chunk_stored
+%tile_count_chunk_stored = OpLabel
+%tile_count_last_lane = OpISub %uint %tile_count_width %one
+%tile_count_chunk_carry_next = OpGroupNonUniformShuffle %uint %subgroup %tile_count_chunk_scanned %tile_count_last_lane
+               OpBranch %tile_count_chunk_continue
+%tile_count_chunk_continue = OpLabel
+%tile_count_chunk_base_next = OpIAdd %uint %tile_count_chunk_base %tile_count_subgroup_size
+               OpBranch %tile_count_chunk_header
+%tile_count_chunk_exit = OpLabel
+               OpBranch %tile_count_summed
+%tile_count_summed = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+%tile_count_last_subgroup = OpISub %uint %tile_count_subgroup_count %one
+%tile_count_total_slot = OpAccessChain %shared_uint_pointer %shared_subgroups %tile_count_last_subgroup
+%tile_count_round_total = OpLoad %uint %tile_count_total_slot NonPrivatePointer
+%tile_count_running_next = OpIAdd %uint %tile_count_running %tile_count_round_total
+               OpBranch %tile_count_continue
+%tile_count_continue = OpLabel
+%tile_count_round_next = OpIAdd %uint %tile_count_round %one
+               OpBranch %tile_count_header
+%tile_count_exit = OpLabel
+               OpReturnValue %tile_count_running
+               OpFunctionEnd
+       %main = OpFunction %void None %main_type
+ %main_entry = OpLabel
+   %main_own_values = OpVariable %function_value_array_pointer Function
+   %main_own_ranks = OpVariable %function_rank_array_pointer Function
+%main_subgroup_size = OpLoad %uint %subgroup_size
+%main_subgroup_count = OpLoad %uint %subgroup_count
+%main_subgroup_id = OpLoad %uint %subgroup_id
+%main_subgroup_lane = OpLoad %uint %subgroup_lane
+%main_less_mask = OpLoad %uint_4 %lane_less_mask
+%main_local_base = OpIMul %uint %main_subgroup_id %main_subgroup_size
+%main_local = OpIAdd %uint %main_local_base %main_subgroup_lane
+%main_first_subgroup = OpIEqual %bool %main_subgroup_id %zero
+%main_lane_zero = OpIEqual %bool %main_subgroup_lane %zero
+%main_width = OpExtInst %uint %glsl UMin %group_size %main_subgroup_size
+%main_group_pointer = OpAccessChain %input_uint_pointer %group_id %zero
+ %main_group = OpLoad %uint %main_group_pointer
+%main_input_member = OpAccessChain %push_element_pointer %push %zero
+%main_input = OpLoad %element_pointer %main_input_member
+%main_output_member = OpAccessChain %push_element_pointer %push %one
+%main_output = OpLoad %element_pointer %main_output_member
+%main_kept_member = OpAccessChain %push_flag_pointer %push %two
+ %main_kept = OpLoad %flag_pointer %main_kept_member
+%main_chained_member = OpAccessChain %push_chained_pointer %push %three
+%main_chained = OpLoad %chained_pointer %main_chained_member
+%main_counter_pointer = OpAccessChain %chained_uint_pointer %main_chained %zero
+%main_count_member = OpAccessChain %push_uint_pointer %push %four
+ %main_count = OpLoad %uint %main_count_member
+%main_is_leader = OpIEqual %bool %main_local %zero
+%main_is_empty = OpIEqual %bool %main_count %zero
+               OpSelectionMerge %main_not_empty None
+               OpBranchConditional %main_is_empty %main_empty %main_not_empty
+ %main_empty = OpLabel
+%main_group_zero = OpIEqual %bool %main_group %zero
+%main_empty_writer = OpLogicalAnd %bool %main_group_zero %main_is_leader
+               OpSelectionMerge %main_empty_done None
+               OpBranchConditional %main_empty_writer %main_empty_write %main_empty_done
+%main_empty_write = OpLabel
+%main_kept_zero_slot = OpPtrAccessChain %flag_pointer %main_kept %zero
+               OpStore %main_kept_zero_slot %zero Aligned 4
+               OpBranch %main_empty_done
+%main_empty_done = OpLabel
+               OpReturn
+%main_not_empty = OpLabel
+%main_tile_rounding = OpISub %uint %tile_size %one
+%main_count_rounded = OpIAdd %uint %main_count %main_tile_rounding
+ %main_tiles = OpUDiv %uint %main_count_rounded %tile_size
+%main_last_tile = OpISub %uint %main_tiles %one
+%main_adversarial = OpINotEqual %bool %adversarial_block_rate %zero
+%main_mode_ticket = OpIEqual %bool %adversarial_mode %two
+%main_mode_publish = OpIEqual %bool %adversarial_mode %one
+%main_reverse = OpINotEqual %bool %adversarial_reverse_tiles %zero
+%main_spin_ticket = OpLogicalAnd %bool %main_adversarial %main_mode_ticket
+%main_spin_publish = OpLogicalAnd %bool %main_adversarial %main_mode_publish
+               OpBranch %main_tile_header
+%main_tile_header = OpLabel
+               OpLoopMerge %main_tile_exit %main_tile_continue None
+               OpBranch %main_ticket_check
+%main_ticket_check = OpLabel
+               OpSelectionMerge %main_ticket_taken None
+               OpBranchConditional %main_is_leader %main_ticket %main_ticket_taken
+%main_ticket = OpLabel
+%main_group_blocked_calc_low_scaled = OpIMul %uint %main_group %adversarial_block_rate
+%main_group_blocked_calc_low_rounded = OpIAdd %uint %main_group_blocked_calc_low_scaled %ninety_nine
+%main_group_blocked_calc_low = OpUDiv %uint %main_group_blocked_calc_low_rounded %hundred
+%main_group_blocked_calc_next = OpIAdd %uint %main_group %one
+%main_group_blocked_calc_high_scaled = OpIMul %uint %main_group_blocked_calc_next %adversarial_block_rate
+%main_group_blocked_calc_high_rounded = OpIAdd %uint %main_group_blocked_calc_high_scaled %ninety_nine
+%main_group_blocked_calc_high = OpUDiv %uint %main_group_blocked_calc_high_rounded %hundred
+%main_group_blocked = OpINotEqual %bool %main_group_blocked_calc_high %main_group_blocked_calc_low
+%main_ticket_spins = OpLogicalAnd %bool %main_spin_ticket %main_group_blocked
+               OpSelectionMerge %main_ticket_ready None
+               OpBranchConditional %main_ticket_spins %main_ticket_spin %main_ticket_ready
+%main_ticket_spin = OpLabel
+%main_ticket_spun = OpFunctionCall %void %spin %zero
+               OpBranch %main_ticket_ready
+%main_ticket_ready = OpLabel
+%main_ticket_raw = OpAtomicIAdd %uint %main_counter_pointer %device %relaxed %one
+%main_ticket_in_range = OpULessThan %bool %main_ticket_raw %main_tiles
+%main_ticket_reverses = OpLogicalAnd %bool %main_reverse %main_ticket_in_range
+%main_ticket_mirrored = OpISub %uint %main_last_tile %main_ticket_raw
+%main_ticket_value = OpSelect %uint %main_ticket_reverses %main_ticket_mirrored %main_ticket_raw
+               OpStore %shared_tile %main_ticket_value NonPrivatePointer
+               OpBranch %main_ticket_taken
+%main_ticket_taken = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+  %main_tile = OpLoad %uint %shared_tile NonPrivatePointer
+%main_tile_more = OpULessThan %bool %main_tile %main_tiles
+               OpSelectionMerge %main_tile_checked None
+               OpBranchConditional %main_tile_more %main_tile_checked %main_tile_break
+%main_tile_break = OpLabel
+               OpBranch %main_tile_exit
+%main_tile_checked = OpLabel
+%main_tile_base = OpIMul %uint %main_tile %tile_size
+               OpBranch %main_read_start
+%main_read_start = OpLabel
+               OpBranch %main_read_header
+%main_read_header = OpLabel
+%main_read_round = OpPhi %uint %zero %main_read_start %main_read_round_next %main_read_continue
+%main_read_mask = OpPhi %uint %zero %main_read_start %main_read_mask_tested %main_read_continue
+%main_read_running = OpPhi %uint %zero %main_read_start %main_read_running_next %main_read_continue
+%main_read_more = OpULessThan %bool %main_read_round %items
+               OpLoopMerge %main_read_exit %main_read_continue None
+               OpBranchConditional %main_read_more %main_read_body %main_read_exit
+%main_read_body = OpLabel
+%main_read_round_base = OpIMul %uint %main_read_round %group_size
+%main_read_offset = OpIAdd %uint %main_read_round_base %main_local
+%main_read_index = OpIAdd %uint %main_tile_base %main_read_offset
+%main_read_in_range = OpULessThan %bool %main_read_index %main_count
+               OpSelectionMerge %main_read_tested None
+               OpBranchConditional %main_read_in_range %main_read_test %main_read_tested
+%main_read_test = OpLabel
+%main_read_element = OpPtrAccessChain %element_pointer %main_input %main_read_index
+%main_read_value = OpLoad %@ELEMENT@ %main_read_element Aligned @ELEMENT_BYTES@
+%main_read_value_slot = OpAccessChain %function_element_pointer %main_own_values %main_read_round
+               OpStore %main_read_value_slot %main_read_value
+%main_read_tested_keep = OpFunctionCall %bool %fiat_predicate %main_read_value
+               OpBranch %main_read_tested
+%main_read_tested = OpLabel
+%main_read_keep = OpPhi %bool %main_read_tested_keep %main_read_test %false %main_read_body
+%main_read_ballot = OpGroupNonUniformBallot %uint_4 %subgroup %main_read_keep
+%main_read_less_x = OpCompositeExtract %uint %main_less_mask 0
+%main_read_less_y = OpCompositeExtract %uint %main_less_mask 1
+%main_read_less_z = OpCompositeExtract %uint %main_less_mask 2
+%main_read_less_w = OpCompositeExtract %uint %main_less_mask 3
+%main_read_ballot_x = OpCompositeExtract %uint %main_read_ballot 0
+%main_read_ballot_y = OpCompositeExtract %uint %main_read_ballot 1
+%main_read_ballot_z = OpCompositeExtract %uint %main_read_ballot 2
+%main_read_ballot_w = OpCompositeExtract %uint %main_read_ballot 3
+%main_read_below_x = OpBitwiseAnd %uint %main_read_ballot_x %main_read_less_x
+%main_read_below_y = OpBitwiseAnd %uint %main_read_ballot_y %main_read_less_y
+%main_read_below_z = OpBitwiseAnd %uint %main_read_ballot_z %main_read_less_z
+%main_read_below_w = OpBitwiseAnd %uint %main_read_ballot_w %main_read_less_w
+%main_read_below_count_x = OpBitCount %uint %main_read_below_x
+%main_read_below_count_y = OpBitCount %uint %main_read_below_y
+%main_read_below_count_z = OpBitCount %uint %main_read_below_z
+%main_read_below_count_w = OpBitCount %uint %main_read_below_w
+%main_read_below_xy = OpIAdd %uint %main_read_below_count_x %main_read_below_count_y
+%main_read_below_zw = OpIAdd %uint %main_read_below_count_z %main_read_below_count_w
+%main_read_below = OpIAdd %uint %main_read_below_xy %main_read_below_zw
+%main_read_count_x = OpBitCount %uint %main_read_ballot_x
+%main_read_count_y = OpBitCount %uint %main_read_ballot_y
+%main_read_count_z = OpBitCount %uint %main_read_ballot_z
+%main_read_count_w = OpBitCount %uint %main_read_ballot_w
+%main_read_count_xy = OpIAdd %uint %main_read_count_x %main_read_count_y
+%main_read_count_zw = OpIAdd %uint %main_read_count_z %main_read_count_w
+%main_read_subgroup_total = OpIAdd %uint %main_read_count_xy %main_read_count_zw
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+               OpSelectionMerge %main_read_stored None
+               OpBranchConditional %main_lane_zero %main_read_store %main_read_stored
+%main_read_store = OpLabel
+%main_read_store_slot = OpAccessChain %shared_uint_pointer %shared_subgroups %main_subgroup_id
+               OpStore %main_read_store_slot %main_read_subgroup_total NonPrivatePointer
+               OpBranch %main_read_stored
+%main_read_stored = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+               OpSelectionMerge %main_read_summed None
+               OpBranchConditional %main_first_subgroup %main_read_sum %main_read_summed
+%main_read_sum = OpLabel
+               OpBranch %main_chunk_header
+%main_chunk_header = OpLabel
+%main_chunk_base = OpPhi %uint %zero %main_read_sum %main_chunk_base_next %main_chunk_continue
+%main_chunk_carry = OpPhi %uint %zero %main_read_sum %main_chunk_carry_next %main_chunk_continue
+%main_chunk_more = OpULessThan %bool %main_chunk_base %main_subgroup_count
+               OpLoopMerge %main_chunk_exit %main_chunk_continue None
+               OpBranchConditional %main_chunk_more %main_chunk_body %main_chunk_exit
+%main_chunk_body = OpLabel
+%main_chunk_index = OpIAdd %uint %main_chunk_base %main_subgroup_lane
+%main_chunk_valid = OpULessThan %bool %main_chunk_index %main_subgroup_count
+%main_chunk_slot = OpAccessChain %shared_uint_pointer %shared_subgroups %main_chunk_index
+               OpSelectionMerge %main_chunk_loaded None
+               OpBranchConditional %main_chunk_valid %main_chunk_load %main_chunk_loaded
+%main_chunk_load = OpLabel
+%main_chunk_item = OpLoad %uint %main_chunk_slot NonPrivatePointer
+               OpBranch %main_chunk_loaded
+%main_chunk_loaded = OpLabel
+%main_chunk_value = OpPhi %uint %main_chunk_item %main_chunk_load %zero %main_chunk_body
+               OpBranch %main_inner_header
+%main_inner_header = OpLabel
+%main_inner_offset = OpPhi %uint %one %main_chunk_loaded %main_inner_offset_next %main_inner_continue
+%main_inner_current = OpPhi %uint %main_chunk_value %main_chunk_loaded %main_inner_current_next %main_inner_continue
+%main_inner_more = OpULessThan %bool %main_inner_offset %main_width
+               OpLoopMerge %main_inner_exit %main_inner_continue None
+               OpBranchConditional %main_inner_more %main_inner_body %main_inner_exit
+%main_inner_body = OpLabel
+%main_inner_peer = OpGroupNonUniformShuffleUp %uint %subgroup %main_inner_current %main_inner_offset
+%main_inner_active = OpUGreaterThanEqual %bool %main_subgroup_lane %main_inner_offset
+%main_inner_merged = OpIAdd %uint %main_inner_peer %main_inner_current
+%main_inner_current_next = OpSelect %uint %main_inner_active %main_inner_merged %main_inner_current
+               OpBranch %main_inner_continue
+%main_inner_continue = OpLabel
+%main_inner_offset_next = OpShiftLeftLogical %uint %main_inner_offset %one
+               OpBranch %main_inner_header
+%main_inner_exit = OpLabel
+%main_chunk_scanned = OpIAdd %uint %main_chunk_carry %main_inner_current
+               OpSelectionMerge %main_chunk_stored None
+               OpBranchConditional %main_chunk_valid %main_chunk_store %main_chunk_stored
+%main_chunk_store = OpLabel
+               OpStore %main_chunk_slot %main_chunk_scanned NonPrivatePointer
+               OpBranch %main_chunk_stored
+%main_chunk_stored = OpLabel
+%main_last_lane = OpISub %uint %main_width %one
+%main_chunk_carry_next = OpGroupNonUniformShuffle %uint %subgroup %main_chunk_scanned %main_last_lane
+               OpBranch %main_chunk_continue
+%main_chunk_continue = OpLabel
+%main_chunk_base_next = OpIAdd %uint %main_chunk_base %main_subgroup_size
+               OpBranch %main_chunk_header
+%main_chunk_exit = OpLabel
+               OpBranch %main_read_summed
+%main_read_summed = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+%main_has_earlier_subgroup = OpUGreaterThan %bool %main_subgroup_id %zero
+%main_earlier_raw = OpISub %uint %main_subgroup_id %one
+%main_earlier_id = OpSelect %uint %main_has_earlier_subgroup %main_earlier_raw %zero
+%main_earlier_slot = OpAccessChain %shared_uint_pointer %shared_subgroups %main_earlier_id
+%main_earlier_loaded = OpLoad %uint %main_earlier_slot NonPrivatePointer
+%main_subgroup_exclusive = OpSelect %uint %main_has_earlier_subgroup %main_earlier_loaded %zero
+%main_last_subgroup = OpISub %uint %main_subgroup_count %one
+%main_round_total_slot = OpAccessChain %shared_uint_pointer %shared_subgroups %main_last_subgroup
+%main_round_total = OpLoad %uint %main_round_total_slot NonPrivatePointer
+%main_read_rank_base = OpIAdd %uint %main_read_running %main_subgroup_exclusive
+%main_read_rank = OpIAdd %uint %main_read_rank_base %main_read_below
+%main_read_rank_slot = OpAccessChain %function_uint_pointer %main_own_ranks %main_read_round
+               OpStore %main_read_rank_slot %main_read_rank
+%main_read_round_bit = OpShiftLeftLogical %uint %one %main_read_round
+%main_read_mask_marked = OpBitwiseOr %uint %main_read_mask %main_read_round_bit
+%main_read_mask_tested = OpSelect %uint %main_read_keep %main_read_mask_marked %main_read_mask
+%main_read_running_next = OpIAdd %uint %main_read_running %main_round_total
+               OpBranch %main_read_continue
+%main_read_continue = OpLabel
+%main_read_round_next = OpIAdd %uint %main_read_round %one
+               OpBranch %main_read_header
+%main_read_exit = OpLabel
+  %kept_mask = OpPhi %uint %main_read_mask %main_read_header
+%main_own_total = OpPhi %uint %main_read_running %main_read_header
+%main_is_tile_zero = OpIEqual %bool %main_tile %zero
+%main_has_predecessor = OpLogicalNot %bool %main_is_tile_zero
+               OpSelectionMerge %main_published None
+               OpBranchConditional %main_is_leader %main_publish %main_published
+%main_publish = OpLabel
+%main_tile_blocked_calc_low_scaled = OpIMul %uint %main_tile %adversarial_block_rate
+%main_tile_blocked_calc_low_rounded = OpIAdd %uint %main_tile_blocked_calc_low_scaled %ninety_nine
+%main_tile_blocked_calc_low = OpUDiv %uint %main_tile_blocked_calc_low_rounded %hundred
+%main_tile_blocked_calc_next = OpIAdd %uint %main_tile %one
+%main_tile_blocked_calc_high_scaled = OpIMul %uint %main_tile_blocked_calc_next %adversarial_block_rate
+%main_tile_blocked_calc_high_rounded = OpIAdd %uint %main_tile_blocked_calc_high_scaled %ninety_nine
+%main_tile_blocked_calc_high = OpUDiv %uint %main_tile_blocked_calc_high_rounded %hundred
+%main_tile_blocked = OpINotEqual %bool %main_tile_blocked_calc_high %main_tile_blocked_calc_low
+%main_publish_spins = OpLogicalAnd %bool %main_spin_publish %main_tile_blocked
+               OpSelectionMerge %main_publish_ready None
+               OpBranchConditional %main_publish_spins %main_publish_spin %main_publish_ready
+%main_publish_spin = OpLabel
+%main_own_word = OpIMul %uint %main_tile %two
+%main_publish_spun = OpFunctionCall %void %spin %main_own_word
+               OpBranch %main_publish_ready
+%main_publish_ready = OpLabel
+%main_publish_state = OpSelect %uint %main_is_tile_zero %state_inclusive %state_aggregate
+%main_own_published = OpFunctionCall %void %publish %main_tile %main_publish_state %main_own_total
+               OpBranch %main_published
+%main_published = OpLabel
+               OpSelectionMerge %main_prefixed None
+               OpBranchConditional %main_has_predecessor %main_look_back_start %main_prefixed
+%main_look_back_start = OpLabel
+%main_first_predecessor = OpISub %uint %main_tile %one
+               OpBranch %main_look_back_header
+%main_look_back_header = OpLabel
+%main_predecessor = OpPhi %uint %main_first_predecessor %main_look_back_start %main_predecessor_next %main_look_back_continue
+  %main_tail = OpPhi %uint %zero %main_look_back_start %main_tail_next %main_look_back_continue
+               OpLoopMerge %main_look_back_exit %main_look_back_continue None
+               OpBranch %main_look_back_body
+%main_look_back_body = OpLabel
+               OpSelectionMerge %main_inspected None
+               OpBranchConditional %main_is_leader %main_inspect_start %main_inspected
+%main_inspect_start = OpLabel
+               OpBranch %main_inspect_header
+%main_inspect_header = OpLabel
+%main_inspect_predecessor = OpPhi %uint %main_predecessor %main_inspect_start %main_inspect_predecessor_next %main_inspect_continue
+%main_inspect_tail = OpPhi %uint %main_tail %main_inspect_start %main_inspect_tail_next %main_inspect_continue
+%main_inspect_spins = OpPhi %uint %zero %main_inspect_start %main_inspect_spins_next %main_inspect_continue
+               OpLoopMerge %main_inspect_exit %main_inspect_continue None
+               OpBranch %main_inspect_body
+%main_inspect_body = OpLabel
+%main_low_index = OpIMul %uint %main_inspect_predecessor %two
+%main_high_index = OpIAdd %uint %main_low_index %one
+%main_low_pointer = OpAccessChain %chained_uint_pointer %main_chained %one %main_low_index
+%main_high_pointer = OpAccessChain %chained_uint_pointer %main_chained %one %main_high_index
+%main_low_word = OpAtomicLoad %uint %main_low_pointer %device %relaxed
+%main_high_word = OpAtomicLoad %uint %main_high_pointer %device %relaxed
+%main_low_state = OpShiftRightLogical %uint %main_low_word %thirty
+%main_high_state = OpShiftRightLogical %uint %main_high_word %thirty
+%main_states_match = OpIEqual %bool %main_low_state %main_high_state
+%main_state_set = OpINotEqual %bool %main_low_state %zero
+ %main_valid = OpLogicalAnd %bool %main_states_match %main_state_set
+%main_low_half = OpBitwiseAnd %uint %main_low_word %half_mask
+%main_high_masked = OpBitwiseAnd %uint %main_high_word %half_mask
+%main_high_half = OpShiftLeftLogical %uint %main_high_masked %sixteen
+%main_payload = OpBitwiseOr %uint %main_low_half %main_high_half
+%main_merged = OpIAdd %uint %main_payload %main_inspect_tail
+%main_is_inclusive = OpIEqual %bool %main_low_state %two
+%main_is_last = OpIEqual %bool %main_inspect_predecessor %zero
+  %main_ends = OpLogicalOr %bool %main_is_inclusive %main_is_last
+%main_finished = OpLogicalAnd %bool %main_valid %main_ends
+%main_continues = OpLogicalNot %bool %main_ends
+%main_advances = OpLogicalAnd %bool %main_valid %main_continues
+%main_pending = OpLogicalNot %bool %main_valid
+%main_spins_incremented = OpIAdd %uint %main_inspect_spins %one
+%main_spins_kept = OpSelect %uint %main_advances %zero %main_inspect_spins
+%main_inspect_spins_next = OpSelect %uint %main_pending %main_spins_incremented %main_spins_kept
+%main_spun_out = OpUGreaterThanEqual %bool %main_inspect_spins_next %spin_limit
+%main_falls_back = OpLogicalAnd %bool %main_pending %main_spun_out
+%main_predecessor_step = OpISub %uint %main_inspect_predecessor %one
+%main_inspect_predecessor_next = OpSelect %uint %main_advances %main_predecessor_step %main_inspect_predecessor
+%main_inspect_tail_next = OpSelect %uint %main_advances %main_merged %main_inspect_tail
+%main_inspect_done = OpLogicalOr %bool %main_finished %main_falls_back
+               OpBranch %main_inspect_continue
+%main_inspect_continue = OpLabel
+               OpBranchConditional %main_inspect_done %main_inspect_exit %main_inspect_header
+%main_inspect_exit = OpLabel
+%main_fallback_flag = OpSelect %uint %main_falls_back %one %zero
+               OpStore %shared_flag %main_fallback_flag NonPrivatePointer
+               OpStore %shared_fallback %main_inspect_predecessor NonPrivatePointer
+               OpStore %shared_prefix %main_merged NonPrivatePointer
+               OpBranch %main_inspected
+%main_inspected = OpLabel
+%main_leader_predecessor = OpPhi %uint %main_inspect_predecessor %main_inspect_exit %main_predecessor %main_look_back_body
+%main_leader_tail = OpPhi %uint %main_inspect_tail %main_inspect_exit %main_tail %main_look_back_body
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+  %main_flag = OpLoad %uint %shared_flag NonPrivatePointer
+%main_stalled = OpLoad %uint %shared_fallback NonPrivatePointer
+%main_needs_fallback = OpIEqual %bool %main_flag %one
+%main_stalled_is_zero = OpIEqual %bool %main_stalled %zero
+               OpSelectionMerge %main_recovered None
+               OpBranchConditional %main_needs_fallback %main_fallback %main_recovered
+%main_fallback = OpLabel
+%main_fallback_total = OpFunctionCall %uint %tile_count %main_stalled
+%main_fallback_tail = OpIAdd %uint %main_fallback_total %main_leader_tail
+               OpSelectionMerge %main_fallback_published None
+               OpBranchConditional %main_is_leader %main_fallback_publish %main_fallback_published
+%main_fallback_publish = OpLabel
+%main_fallback_state = OpSelect %uint %main_stalled_is_zero %state_inclusive %state_aggregate
+%main_fallback_sent = OpFunctionCall %void %publish %main_stalled %main_fallback_state %main_fallback_total
+               OpStore %shared_prefix %main_fallback_tail NonPrivatePointer
+               OpBranch %main_fallback_published
+%main_fallback_published = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+%main_fallback_next = OpISub %uint %main_stalled %one
+               OpBranch %main_recovered
+%main_recovered = OpLabel
+%main_predecessor_next = OpPhi %uint %main_fallback_next %main_fallback_published %main_leader_predecessor %main_inspected
+%main_tail_next = OpPhi %uint %main_fallback_tail %main_fallback_published %main_leader_tail %main_inspected
+%main_resolved = OpLogicalNot %bool %main_needs_fallback
+%main_look_back_done = OpLogicalOr %bool %main_resolved %main_stalled_is_zero
+               OpBranch %main_look_back_continue
+%main_look_back_continue = OpLabel
+               OpBranchConditional %main_look_back_done %main_look_back_exit %main_look_back_header
+%main_look_back_exit = OpLabel
+%main_prefix = OpLoad %uint %shared_prefix NonPrivatePointer
+               OpSelectionMerge %main_inclusive_published None
+               OpBranchConditional %main_is_leader %main_inclusive_publish %main_inclusive_published
+%main_inclusive_publish = OpLabel
+%main_inclusive_value = OpIAdd %uint %main_prefix %main_own_total
+%main_inclusive_sent = OpFunctionCall %void %publish %main_tile %state_inclusive %main_inclusive_value
+               OpBranch %main_inclusive_published
+%main_inclusive_published = OpLabel
+               OpBranch %main_prefixed
+%main_prefixed = OpLabel
+%main_tile_prefix = OpPhi %uint %zero %main_published %main_prefix %main_inclusive_published
+%main_inclusive_total = OpIAdd %uint %main_tile_prefix %main_own_total
+%main_is_last_tile = OpIEqual %bool %main_tile %main_last_tile
+%main_writes_count = OpLogicalAnd %bool %main_is_last_tile %main_is_leader
+               OpSelectionMerge %main_count_written None
+               OpBranchConditional %main_writes_count %main_count_write %main_count_written
+%main_count_write = OpLabel
+%main_kept_slot = OpPtrAccessChain %flag_pointer %main_kept %zero
+               OpStore %main_kept_slot %main_inclusive_total Aligned 4
+               OpBranch %main_count_written
+%main_count_written = OpLabel
+               OpBranch %main_write_header
+%main_write_header = OpLabel
+%main_write_round = OpPhi %uint %zero %main_count_written %main_write_round_next %main_write_continue
+%main_write_more = OpULessThan %bool %main_write_round %items
+               OpLoopMerge %main_write_exit %main_write_continue None
+               OpBranchConditional %main_write_more %main_write_body %main_write_exit
+%main_write_body = OpLabel
+%main_write_round_bit = OpShiftLeftLogical %uint %one %main_write_round
+%main_write_kept = OpBitwiseAnd %uint %kept_mask %main_write_round_bit
+%main_write_is_kept = OpINotEqual %bool %main_write_kept %zero
+               OpSelectionMerge %main_written None
+               OpBranchConditional %main_write_is_kept %main_write %main_written
+ %main_write = OpLabel
+%main_value_slot = OpAccessChain %function_element_pointer %main_own_values %main_write_round
+%main_value = OpLoad %@ELEMENT@ %main_value_slot
+%main_rank_read_slot = OpAccessChain %function_uint_pointer %main_own_ranks %main_write_round
+%main_write_rank = OpLoad %uint %main_rank_read_slot
+%main_destination = OpIAdd %uint %main_tile_prefix %main_write_rank
+%main_result_pointer = OpPtrAccessChain %element_pointer %main_output %main_destination
+               OpStore %main_result_pointer %main_value Aligned @ELEMENT_BYTES@
+               OpBranch %main_written
+%main_written = OpLabel
+               OpBranch %main_write_continue
+%main_write_continue = OpLabel
+%main_write_round_next = OpIAdd %uint %main_write_round %one
+               OpBranch %main_write_header
+%main_write_exit = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+               OpBranch %main_tile_continue
+%main_tile_continue = OpLabel
+               OpBranch %main_tile_header
+%main_tile_exit = OpLabel
+               OpReturn
+               OpFunctionEnd
