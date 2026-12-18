@@ -34,6 +34,7 @@ struct graph_buffer
   std::size_t         bytes {};
   graph_buffer_region region {graph_buffer_region::external};
   bool                initially_available {true};
+  bool                counted_by_buckets {false};
 };
 
 export template<scalar Element>
@@ -159,6 +160,7 @@ export struct graph_port
   graph_buffer_region region {};
   port_access         access {};
   bool                initially_available {};
+  bool                counted_by_buckets {};
 };
 
 export template<class Stage, scalar Element>
@@ -206,6 +208,7 @@ make_node_impl(
         .region              = std::get<Positions>(buffers).region,
         .access              = std::tuple_element_t<Positions, ports>::access,
         .initially_available = std::get<Positions>(buffers).initially_available,
+        .counted_by_buckets  = std::get<Positions>(buffers).counted_by_buckets,
       }...,
     },
   };
@@ -1102,10 +1105,11 @@ export
 template<
   unsigned_scalar  KeyElement,
   std::uint32_t    Buckets,
-  std::uint32_t    Companions = 0U,
-  collective_path  Path       = device_chosen_t,
-  std::uint32_t    Items      = default_items_per_invocation,
-  scan_method_path ScanMethod = device_chosen_t,
+  std::uint32_t    Companions       = 0U,
+  collective_path  Path             = device_chosen_t,
+  std::uint32_t    Items            = default_items_per_invocation,
+  scan_method_path ScanMethod       = device_chosen_t,
+  bool             CountedByBuckets = false,
   class Key,
   class... Arguments
 >
@@ -1118,14 +1122,19 @@ stable_bucket_partition_nodes(
   static_assert(
     Companions <= 1U,
     "fiat::stable_bucket_partition carries at most one companion");
-  if (count == 0U)
+  if constexpr (!CountedByBuckets)
   {
-    graph_error("fiat::stable_bucket_partition needs at least one element");
+    if (count == 0U)
+    {
+      graph_error("fiat::stable_bucket_partition needs at least one element");
+    }
   }
 
   constexpr std::size_t tile_size {std::size_t {tile_group_size} * Items};
-  const std::size_t     element_count {count};
-  const std::size_t     key_bytes {
+  const std::size_t     element_count {
+    CountedByBuckets ? 0UZ : std::size_t {count},
+  };
+  const std::size_t key_bytes {
     std::saturating_mul(element_count, sizeof(KeyElement)),
   };
   const std::size_t value_bytes {
@@ -1173,6 +1182,7 @@ stable_bucket_partition_nodes(
     .bytes               = table_bytes,
     .region              = graph_buffer_region::table,
     .initially_available = false,
+    .counted_by_buckets  = CountedByBuckets,
   };
   const graph_buffer<std::uint32_t> offsets {
     .identity = 5UZ,
@@ -1181,6 +1191,7 @@ stable_bucket_partition_nodes(
     .bytes               = table_bytes,
     .region              = graph_buffer_region::table,
     .initially_available = false,
+    .counted_by_buckets  = CountedByBuckets,
   };
 
   constexpr auto scan_node_stage = [] consteval -> auto {
@@ -1301,6 +1312,58 @@ stable_bucket_partition(std::uint32_t count, Key key, Arguments... arguments)
       Items,
       ScanMethod
     >(count, key, arguments...));
+}
+
+export
+template<
+  unsigned_scalar  KeyElement,
+  std::uint32_t    Buckets,
+  std::uint32_t    Companions = 0U,
+  collective_path  Path       = device_chosen_t,
+  std::uint32_t    Items      = default_items_per_invocation,
+  scan_method_path ScanMethod = device_chosen_t,
+  class Key,
+  class... Arguments
+>
+  requires std::is_class_v<std::remove_cvref_t<Key>>
+consteval auto
+stable_bucket_partition(Key key, Arguments... arguments)
+{
+  return std::apply(
+    [](auto... nodes) -> auto { return make_graph(std::move(nodes)...); },
+    stable_bucket_partition_nodes<
+      KeyElement,
+      Buckets,
+      Companions,
+      Path,
+      Items,
+      ScanMethod,
+      true
+    >(0U, key, arguments...));
+}
+
+export
+template<
+  std::uint32_t    Buckets,
+  std::uint32_t    Companions = 0U,
+  collective_path  Path       = device_chosen_t,
+  std::uint32_t    Items      = default_items_per_invocation,
+  scan_method_path ScanMethod = device_chosen_t,
+  class Key,
+  class... Arguments
+>
+  requires std::is_class_v<std::remove_cvref_t<Key>>
+consteval auto
+stable_bucket_partition(Key key, Arguments... arguments)
+{
+  return stable_bucket_partition<
+    std::uint32_t,
+    Buckets,
+    Companions,
+    Path,
+    Items,
+    ScanMethod
+  >(key, arguments...);
 }
 
 } // namespace fiat
