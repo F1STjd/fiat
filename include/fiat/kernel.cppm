@@ -656,23 +656,6 @@ static_assert(
     stable_scatter_argument_capacity,
   "the stable-scatter template keeps 20 argument words after its five ports");
 
-export template<std::uint32_t Bits = 8U>
-struct radix_sort_stage
-{
-  static constexpr std::uint32_t bits {Bits};
-  static constexpr std::uint32_t buckets {1U << Bits};
-};
-
-export
-template<std::uint32_t Bits = 8U>
-constexpr auto
-radix_sort() -> radix_sort_stage<Bits>
-{
-  static_assert(
-    Bits >= 1U && Bits <= 8U, "fiat::radix_sort bits must be between 1 and 8");
-  return {};
-}
-
 export template<class Operation, class... Arguments>
 struct bound_operation
 {

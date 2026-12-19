@@ -507,6 +507,40 @@ static_assert(
     .region   = fiat::graph_buffer_region::external,
   });
 
+constexpr fiat::graph_allocation radix_source {
+  .identity = 0UZ,
+  .region   = fiat::graph_buffer_region::external,
+};
+
+constexpr auto radix_keys = fiat::radix_sort<std::uint32_t>();
+static_assert(radix_keys.analysis.pass_count == 4UZ);
+static_assert(radix_keys.analysis.pass_node_count == 3UZ);
+static_assert(radix_keys.analysis.dispatch_count == 16UZ);
+static_assert(radix_keys.analysis.barrier_count == 15UZ);
+static_assert(radix_keys.analysis.ping_pong_pass_count == 4UZ);
+static_assert(radix_keys.analysis.final_allocation == radix_source);
+static_assert(radix_keys.analysis.requirements.ping_pong_bytes == 0UZ);
+static_assert(radix_keys.analysis.requirements.table_bytes == 0UZ);
+
+constexpr auto radix_wide_pairs = fiat::radix_sort<std::uint64_t, 8U, 1U>();
+static_assert(radix_wide_pairs.analysis.pass_count == 8UZ);
+static_assert(radix_wide_pairs.analysis.dispatch_count == 32UZ);
+static_assert(radix_wide_pairs.analysis.barrier_count == 31UZ);
+static_assert(radix_wide_pairs.analysis.ping_pong_pass_count == 8UZ);
+static_assert(radix_wide_pairs.analysis.final_allocation == radix_source);
+
+constexpr auto radix_chained_pairs = fiat::radix_sort<
+  std::uint32_t,
+  8U,
+  1U,
+  fiat::device_chosen_t,
+  fiat::default_items_per_invocation,
+  fiat::forced_scan_method_t<fiat::scan_method::chained_scan>
+>();
+static_assert(radix_chained_pairs.analysis.dispatch_count == 12UZ);
+static_assert(radix_chained_pairs.analysis.barrier_count == 11UZ);
+static_assert(radix_chained_pairs.analysis.final_allocation == radix_source);
+
   #if 0
 constexpr auto graph_five = fiat::make_node(
   fiat::reduce(fiat::plus {}, 0U), float_source);

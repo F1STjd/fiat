@@ -1101,6 +1101,85 @@ repeat(PassBuilder build_pass)
   }
 }
 
+template<unsigned_scalar KeyElement>
+struct stable_bucket_partition_buffers
+{
+  graph_buffer<KeyElement>    keys_input;
+  graph_buffer<std::uint32_t> values_input;
+  graph_buffer<KeyElement>    keys_output;
+  graph_buffer<std::uint32_t> values_output;
+  graph_buffer<std::uint32_t> histogram;
+  graph_buffer<std::uint32_t> offsets;
+};
+
+template<
+  unsigned_scalar  KeyElement,
+  std::uint32_t    Buckets,
+  std::uint32_t    Companions,
+  collective_path  Path,
+  std::uint32_t    Items,
+  scan_method_path ScanMethod,
+  class Key,
+  class... Arguments
+>
+consteval
+auto
+stable_bucket_partition_nodes(
+  const stable_bucket_partition_buffers<KeyElement>& buffers,
+  Key                                                key,
+  Arguments... arguments)
+{
+  static_assert(
+    Buckets >= 1U, "fiat::stable_bucket_partition needs at least one bucket");
+  static_assert(
+    Companions <= 1U,
+    "fiat::stable_bucket_partition carries at most one companion");
+
+  constexpr auto scan_node_stage = [] consteval -> auto {
+    const auto base = exclusive_scan<Items>(plus {}, 0U) | Path {};
+    if constexpr (std::same_as<ScanMethod, device_chosen_t>) { return base; }
+    else
+    {
+      return base | ScanMethod {};
+    }
+  }();
+
+  if constexpr (Companions == 0U)
+  {
+    return std::tuple {
+      make_node(
+        tile_histogram<Buckets, Items>(key, arguments...) | Path {},
+        buffers.keys_input,
+        buffers.histogram),
+      make_node(scan_node_stage, buffers.histogram, buffers.offsets),
+      make_node(
+        stable_scatter<Buckets, 0U, Items>(key, arguments...) | Path {},
+        buffers.keys_input,
+        buffers.keys_output,
+        buffers.offsets,
+        unbound_buffer<std::uint32_t>,
+        unbound_buffer<std::uint32_t>),
+    };
+  }
+  else
+  {
+    return std::tuple {
+      make_node(
+        tile_histogram<Buckets, Items>(key, arguments...) | Path {},
+        buffers.keys_input,
+        buffers.histogram),
+      make_node(scan_node_stage, buffers.histogram, buffers.offsets),
+      make_node(
+        stable_scatter<Buckets, 1U, Items>(key, arguments...) | Path {},
+        buffers.keys_input,
+        buffers.keys_output,
+        buffers.offsets,
+        buffers.values_input,
+        buffers.values_output),
+    };
+  }
+}
+
 export
 template<
   unsigned_scalar  KeyElement,
@@ -1117,11 +1196,6 @@ consteval auto
 stable_bucket_partition_nodes(
   std::uint32_t count, Key key, Arguments... arguments)
 {
-  static_assert(
-    Buckets >= 1U, "fiat::stable_bucket_partition needs at least one bucket");
-  static_assert(
-    Companions <= 1U,
-    "fiat::stable_bucket_partition carries at most one companion");
   if constexpr (!CountedByBuckets)
   {
     if (count == 0U)
@@ -1194,49 +1268,24 @@ stable_bucket_partition_nodes(
     .counted_by_buckets  = CountedByBuckets,
   };
 
-  constexpr auto scan_node_stage = [] consteval -> auto {
-    const auto base = exclusive_scan<Items>(plus {}, 0U) | Path {};
-    if constexpr (std::same_as<ScanMethod, device_chosen_t>) { return base; }
-    else
-    {
-      return base | ScanMethod {};
-    }
-  }();
-
-  if constexpr (Companions == 0U)
-  {
-    return std::tuple {
-      make_node(
-        tile_histogram<Buckets, Items>(key, arguments...) | Path {},
-        keys_input,
-        histogram),
-      make_node(scan_node_stage, histogram, offsets),
-      make_node(
-        stable_scatter<Buckets, 0U, Items>(key, arguments...) | Path {},
-        keys_input,
-        keys_output,
-        offsets,
-        unbound_buffer<std::uint32_t>,
-        unbound_buffer<std::uint32_t>),
-    };
-  }
-  else
-  {
-    return std::tuple {
-      make_node(
-        tile_histogram<Buckets, Items>(key, arguments...) | Path {},
-        keys_input,
-        histogram),
-      make_node(scan_node_stage, histogram, offsets),
-      make_node(
-        stable_scatter<Buckets, 1U, Items>(key, arguments...) | Path {},
-        keys_input,
-        keys_output,
-        offsets,
-        values_input,
-        values_output),
-    };
-  }
+  return stable_bucket_partition_nodes<
+    KeyElement,
+    Buckets,
+    Companions,
+    Path,
+    Items,
+    ScanMethod
+  >(
+    stable_bucket_partition_buffers<KeyElement> {
+      .keys_input    = keys_input,
+      .values_input  = values_input,
+      .keys_output   = keys_output,
+      .values_output = values_output,
+      .histogram     = histogram,
+      .offsets       = offsets,
+    },
+    key,
+    arguments...);
 }
 
 export
@@ -1364,6 +1413,105 @@ stable_bucket_partition(Key key, Arguments... arguments)
     Items,
     ScanMethod
   >(key, arguments...);
+}
+
+export
+template<
+  unsigned_scalar  KeyElement,
+  std::uint32_t    Bits       = 8U,
+  std::uint32_t    Companions = 0U,
+  collective_path  Path       = device_chosen_t,
+  std::uint32_t    Items      = default_items_per_invocation,
+  scan_method_path ScanMethod = device_chosen_t
+>
+consteval auto
+radix_sort()
+{
+  static_assert(
+    std::same_as<KeyElement, std::uint32_t> ||
+      std::same_as<KeyElement, std::uint64_t>,
+    "fiat::radix_sort sorts std::uint32_t or std::uint64_t keys");
+  static_assert(Bits == 8U, "fiat::radix_sort sorts 8-bit digits");
+
+  constexpr std::uint32_t digit_bits {Bits};
+  constexpr std::uint32_t buckets {1U << digit_bits};
+  constexpr std::size_t   pass_count {
+    std::size_t {std::numeric_limits<KeyElement>::digits} / digit_bits,
+  };
+  constexpr std::size_t identities_per_pass {4UZ};
+  constexpr std::size_t offsets_allocation {
+    scan_method_of<ScanMethod> == scan_method::chained_scan ? 3UZ : 2UZ,
+  };
+
+  return repeat<pass_count>([](std::uint32_t pass) -> auto {
+    const std::size_t pass_index {pass};
+    const std::size_t first_identity {identities_per_pass * pass_index};
+    const std::size_t next_identity {first_identity + identities_per_pass};
+    const bool        even_pass {pass % 2U == 0U};
+
+    const graph_buffer_region read_region {
+      even_pass ? graph_buffer_region::external : graph_buffer_region::ping_pong,
+    };
+    const graph_buffer_region write_region {
+      even_pass ? graph_buffer_region::ping_pong : graph_buffer_region::external,
+    };
+    return stable_bucket_partition_nodes<
+      KeyElement,
+      buckets,
+      Companions,
+      Path,
+      Items,
+      ScanMethod
+    >(
+      stable_bucket_partition_buffers<KeyElement> {
+        .keys_input =
+          {
+            .identity            = first_identity,
+            .allocation_identity = even_pass ? 0UZ : 1UZ,
+            .region              = read_region,
+            .initially_available = pass == 0U,
+          },
+        .values_input =
+          {
+            .identity            = first_identity + 3UZ,
+            .allocation_identity = even_pass ? 4UZ : 5UZ,
+            .region              = read_region,
+            .initially_available = pass == 0U,
+          },
+        .keys_output =
+          {
+            .identity            = next_identity,
+            .allocation_identity = even_pass ? 1UZ : 0UZ,
+            .region              = write_region,
+            .initially_available = false,
+          },
+        .values_output =
+          {
+            .identity            = next_identity + 3UZ,
+            .allocation_identity = even_pass ? 5UZ : 4UZ,
+            .region              = write_region,
+            .initially_available = false,
+          },
+        .histogram =
+          {
+            .identity            = first_identity + 1UZ,
+            .allocation_identity = 2UZ,
+            .region              = graph_buffer_region::table,
+            .initially_available = false,
+            .counted_by_buckets  = true,
+          },
+        .offsets =
+          {
+            .identity            = first_identity + 2UZ,
+            .allocation_identity = offsets_allocation,
+            .region              = graph_buffer_region::table,
+            .initially_available = false,
+            .counted_by_buckets  = true,
+          },
+      },
+      digit<digit_bits> {},
+      pass * digit_bits);
+  });
 }
 
 } // namespace fiat
