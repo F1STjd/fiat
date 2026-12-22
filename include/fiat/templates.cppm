@@ -88,6 +88,31 @@ inline constexpr auto transform_with_uint64_words =
 #embed "transform_with_uint64.spv"
   }));
 
+inline constexpr auto zip_transform_two_inputs_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "zip_transform_two_inputs_float.spv"
+  }));
+inline constexpr auto zip_transform_two_inputs_int_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "zip_transform_two_inputs_int.spv"
+  }));
+inline constexpr auto zip_transform_two_inputs_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "zip_transform_two_inputs_uint.spv"
+  }));
+inline constexpr auto zip_transform_two_inputs_double_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "zip_transform_two_inputs_double.spv"
+  }));
+inline constexpr auto zip_transform_two_inputs_int64_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "zip_transform_two_inputs_int64.spv"
+  }));
+inline constexpr auto zip_transform_two_inputs_uint64_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "zip_transform_two_inputs_uint64.spv"
+  }));
+
 inline constexpr auto reduce_float_words =
   assemble_words(std::to_array<unsigned char>({
 #embed "reduce_float.spv"

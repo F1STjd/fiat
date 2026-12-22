@@ -1,0 +1,95 @@
+; fiat zip_transform template for two input arrays. @ELEMENT@ = float | int | uint | double | int64 | uint64 (CMake configure_file).
+; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
+; The splicer replaces the Import declaration of %fiat_operation with the traced
+; definition and removes OpCapability Linkage plus the LinkageAttributes decoration.
+; The traced operation takes the element of the first array, then the element of the
+; second array, and returns the element written to the output.
+; Invariant (one reader per element): an invocation reads global element i of both input
+; arrays only if it is the invocation that writes element i, and reads both before writing
+; it; all cross-element data moves through workgroup memory or the context scratch, so the
+; output may be either input (in place).
+; Push block (fiat stage protocol): first input @0, second input @8, output @16, count @24,
+; first @28, argument words @32 (24 words).
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+@IF_FLOAT64@               OpCapability Float64
+               OpCapability Int64
+               OpCapability Linkage
+       %glsl = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %main "fiat_transform" %global_id %push
+               OpExecutionModeId %main LocalSizeId %group_size %one %one
+               OpDecorate %fiat_operation LinkageAttributes "fiat_operation" Import
+               OpDecorate %global_id BuiltIn GlobalInvocationId
+               OpDecorate %group_size SpecId 0
+               OpDecorate %element_pointer ArrayStride @ELEMENT_BYTES@
+               OpDecorate %argument_array ArrayStride 4
+               OpDecorate %push_type Block
+               OpMemberDecorate %push_type 0 Offset 0
+               OpMemberDecorate %push_type 1 Offset 8
+               OpMemberDecorate %push_type 2 Offset 16
+               OpMemberDecorate %push_type 3 Offset 24
+               OpMemberDecorate %push_type 4 Offset 28
+               OpMemberDecorate %push_type 5 Offset 32
+       %void = OpTypeVoid
+       %bool = OpTypeBool
+      %float = OpTypeFloat 32
+        %int = OpTypeInt 32 1
+       %uint = OpTypeInt 32 0
+     %uint64 = OpTypeInt 64 0
+@IF_INT64@      %int64 = OpTypeInt 64 1
+@IF_FLOAT64@     %double = OpTypeFloat 64
+     %uint_2 = OpTypeVector %uint 2
+%argument_count = OpConstant %uint 24
+%argument_array = OpTypeArray %uint %argument_count
+     %uint_3 = OpTypeVector %uint 3
+%element_pointer = OpTypePointer PhysicalStorageBuffer %@ELEMENT@
+  %push_type = OpTypeStruct %element_pointer %element_pointer %element_pointer %uint %uint %argument_array
+%push_pointer = OpTypePointer PushConstant %push_type
+%push_element_pointer = OpTypePointer PushConstant %element_pointer
+%push_uint_pointer = OpTypePointer PushConstant %uint
+%input_uint_3_pointer = OpTypePointer Input %uint_3
+%main_type = OpTypeFunction %void
+%operation_type = OpTypeFunction %@ELEMENT@ %@ELEMENT@ %@ELEMENT@
+%first_input_port = OpConstant %uint 0
+        %one = OpConstant %uint 1
+%output_port = OpConstant %uint 2
+%count_member_index = OpConstant %uint 3
+%first_member_index = OpConstant %uint 4
+ %group_size = OpSpecConstant %uint 256
+  %global_id = OpVariable %input_uint_3_pointer Input
+       %push = OpVariable %push_pointer PushConstant
+%fiat_operation = OpFunction %@ELEMENT@ None %operation_type
+%operation_first = OpFunctionParameter %@ELEMENT@
+%operation_second = OpFunctionParameter %@ELEMENT@
+               OpFunctionEnd
+       %main = OpFunction %void None %main_type
+      %entry = OpLabel
+ %invocation = OpLoad %uint_3 %global_id
+%invocation_offset = OpCompositeExtract %uint %invocation 0
+%first_member = OpAccessChain %push_uint_pointer %push %first_member_index
+      %first = OpLoad %uint %first_member
+      %index = OpIAdd %uint %first %invocation_offset
+%count_member = OpAccessChain %push_uint_pointer %push %count_member_index
+      %count = OpLoad %uint %count_member
+%within_count = OpULessThan %bool %index %count
+               OpSelectionMerge %done None
+               OpBranchConditional %within_count %body %done
+       %body = OpLabel
+%first_input_member = OpAccessChain %push_element_pointer %push %first_input_port
+%first_input = OpLoad %element_pointer %first_input_member
+%second_input_member = OpAccessChain %push_element_pointer %push %one
+%second_input = OpLoad %element_pointer %second_input_member
+%output_member = OpAccessChain %push_element_pointer %push %output_port
+     %output = OpLoad %element_pointer %output_member
+%first_input_element = OpPtrAccessChain %element_pointer %first_input %index
+%first_source = OpLoad %@ELEMENT@ %first_input_element Aligned @ELEMENT_BYTES@
+%second_input_element = OpPtrAccessChain %element_pointer %second_input %index
+%second_source = OpLoad %@ELEMENT@ %second_input_element Aligned @ELEMENT_BYTES@
+     %result = OpFunctionCall %@ELEMENT@ %fiat_operation %first_source %second_source
+%output_element = OpPtrAccessChain %element_pointer %output %index
+               OpStore %output_element %result Aligned @ELEMENT_BYTES@
+               OpBranch %done
+       %done = OpLabel
+               OpReturn
+               OpFunctionEnd

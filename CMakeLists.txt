@@ -111,7 +111,8 @@ foreach(ELEMENT IN ITEMS float int uint double int64 uint64)
   fiat_configure_element_tokens(${ELEMENT})
   foreach(
     TEMPLATE IN ITEMS
-    transform transform_with reduce scatter predicate compact)
+    transform transform_with zip_transform_two_inputs reduce scatter predicate
+    compact)
     fiat_add_template(${TEMPLATE}_${ELEMENT} ${TEMPLATE})
   endforeach()
   foreach(MODE IN ITEMS inclusive exclusive)
