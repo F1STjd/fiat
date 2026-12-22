@@ -900,6 +900,124 @@ transform_with(Operation, Arguments... arguments) -> transform_with_stage<
   return {.arguments = {arguments...}};
 }
 
+export template<std::size_t Inputs, class Callable, class... Arguments>
+struct bound_zip_operation
+{
+  using callable       = Callable;
+  using argument_tuple = std::tuple<Arguments...>;
+
+  static constexpr std::size_t input_count {Inputs};
+};
+
+template<scalar Element, std::size_t>
+using zip_input_port = port<Element, port_access::read>;
+
+template<scalar Element, class Inputs>
+struct zip_ports;
+
+template<scalar Element, std::size_t... Inputs>
+struct zip_ports<Element, std::index_sequence<Inputs...>>
+{
+  using type = std::tuple<
+    zip_input_port<Element, Inputs>...,
+    port<Element, port_access::write>
+  >;
+};
+
+export template<class Operation>
+struct zip_transform_stage
+{
+  static constexpr stage_class   kind {stage_class::elementwise};
+  static constexpr skeleton_kind skeleton {
+    skeleton_kind::zip_transform_two_inputs,
+  };
+  static constexpr stage_schedule schedule {};
+  static constexpr std::array     dispatches {
+    dispatch_rule {.entry = transform_entry},
+  };
+  static constexpr std::size_t input_count {Operation::input_count};
+
+  template<scalar Element>
+  using ports =
+    typename zip_ports<Element, std::make_index_sequence<input_count>>::type;
+
+  using splices =
+    std::tuple<splice_operation<splice_point::zip_operation, Operation>>;
+
+  typename arguments_of<Operation>::type arguments {};
+};
+
+export
+template<class InputCount, class Callable, class... Arguments>
+  requires std::same_as<
+    std::remove_cvref_t<decltype(InputCount::value)>,
+    std::size_t
+  >
+constexpr auto
+zip_transform(InputCount, Callable, Arguments... arguments)
+  -> zip_transform_stage<
+    bound_zip_operation<InputCount::value, Callable, Arguments...>
+  >
+{
+  static_assert(
+    InputCount::value == 2UZ,
+    "fiat::zip_transform has SPIR-V templates for two input arrays only");
+  static_assert(
+    std::is_empty_v<Callable>,
+    "fiat::zip_transform cannot read lambda captures; pass runtime values as "
+    "arguments: fiat::zip_transform(std::cw<2UZ>, f, value)");
+  static_assert(
+    (scalar<Arguments> && ...),
+    "fiat::zip_transform arguments must be a supported fiat::scalar");
+  static_assert(
+    argument_words<std::tuple<Arguments...>> <= argument_capacity - 2UZ,
+    "fiat::zip_transform takes at most 24 runtime argument words");
+  return {.arguments = {arguments...}};
+}
+
+template<scalar Element, class Operation>
+consteval
+auto
+matches_zip_transform_splice(zip_transform_stage<Operation> stage) -> bool
+{
+  const std::vector<instruction> instructions = detail::trace_zip<
+    Element,
+    Operation,
+    0UZ,
+    dispatch_push_of<zip_transform_stage<Operation>, Element>.argument_member()
+  >();
+  return std::ranges::equal(
+    compile<Element>(stage),
+    splice<Element>(
+      skeleton_words<skeleton_kind::zip_transform_two_inputs, Element>(),
+      std::array {
+        detail::symbol_trace {operation_symbol, instructions},
+      }));
+}
+
+static_assert(
+  matches_zip_transform_splice<float>(zip_transform(std::cw<2UZ>, plus {})),
+  "the stage protocol compiles fiat::zip_transform to the spliced template "
+  "words");
+static_assert(
+  matches_zip_transform_splice<std::uint64_t>(
+    zip_transform(std::cw<2UZ>, multiplies {})),
+  "the stage protocol compiles fiat::zip_transform to the spliced template "
+  "words");
+static_assert(
+  matches_zip_transform_splice<float>(zip_transform(
+    std::cw<2UZ>,
+    [](auto& base, auto& scaled, auto factor) -> auto {
+      return base + factor * scaled;
+    },
+    3.0F)),
+  "the stage protocol compiles fused arguments to the spliced template words");
+static_assert(
+  skeleton_push_of<zip_transform_stage<bound_zip_operation<2UZ, plus>>, float>.argument_offset() ==
+    32UZ,
+  "zip_transform arguments start after the inputs, the output, count and "
+  "first");
+
 export
 template<class Combine, class Identity>
 constexpr auto
