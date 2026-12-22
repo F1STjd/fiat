@@ -171,6 +171,7 @@ export enum class skeleton_kind : std::uint8_t
 {
   transform,
   transform_with,
+  zip_transform_two_inputs,
   reduce,
   inclusive_scan,
   exclusive_scan,
@@ -222,6 +223,7 @@ export enum class splice_point : std::uint8_t
   key,
   predicate,
   uniform_operation,
+  zip_operation,
 };
 
 export template<splice_point Point, class Operation>
@@ -360,6 +362,8 @@ concept traceable_splice =
         Element,
         typename Splice::operation_type::uniform_type
       >) ||
+    (Splice::point == splice_point::zip_operation &&
+      zip_traceable<typename Splice::operation_type, Element>) ||
     ((Splice::point == splice_point::operation ||
        Splice::point == splice_point::epilogue) &&
       traceable<typename Splice::operation_type, Element>));
@@ -649,6 +653,16 @@ skeleton_words() -> std::span<const std::uint32_t>
       transform_with_int64_words,
       transform_with_uint64_words);
   }
+  else if constexpr (Skeleton == skeleton_kind::zip_transform_two_inputs)
+  {
+    return element_words<Element>(
+      zip_transform_two_inputs_float_words,
+      zip_transform_two_inputs_int_words,
+      zip_transform_two_inputs_uint_words,
+      zip_transform_two_inputs_double_words,
+      zip_transform_two_inputs_int64_words,
+      zip_transform_two_inputs_uint64_words);
+  }
   else if constexpr (Skeleton == skeleton_kind::reduce)
   {
     return element_words<Element>(
@@ -772,6 +786,7 @@ symbol_of(splice_point point) -> std::string_view
   case splice_point::key               : return key_symbol;
   case splice_point::predicate         : return predicate_symbol;
   case splice_point::uniform_operation : return operation_symbol;
+  case splice_point::zip_operation     : return operation_symbol;
   }
   std::unreachable();
 }
@@ -824,6 +839,15 @@ trace_splice() -> std::vector<instruction>
       Element,
       typename operation_type::uniform_type,
       operation_type,
+      ArgumentMember
+    >();
+  }
+  else if constexpr (Splice::point == splice_point::zip_operation)
+  {
+    return detail::trace_zip<
+      Element,
+      operation_type,
+      FirstSlot,
       ArgumentMember
     >();
   }

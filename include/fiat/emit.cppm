@@ -109,6 +109,49 @@ concept uniform_traceable =
     typename arguments_of<Operation>::type
   >;
 
+template<scalar Element, std::size_t>
+using zip_input_value = value<Element>;
+
+template<class Operation, class Element, class Inputs, class Arguments>
+inline constexpr bool zip_traceable_arguments {false};
+
+template<
+  class Operation,
+  class Element,
+  std::size_t... Inputs,
+  class... Arguments
+>
+  requires (
+    std::is_empty_v<Operation> &&
+    std::default_initializable<Operation> &&
+    (std::same_as<Arguments, Element> && ...) &&
+    requires(
+      const zip_input_value<Element, Inputs>&... inputs,
+      const value<Arguments>&... arguments) {
+      { Operation {}(inputs..., arguments...) } -> std::same_as<value<Element>>;
+    })
+inline constexpr bool zip_traceable_arguments<
+  Operation,
+  Element,
+  std::index_sequence<Inputs...>,
+  std::tuple<Arguments...>
+> {true};
+
+export template<class Bound, class Element>
+concept zip_traceable =
+  scalar<Element> &&
+  requires {
+    typename Bound::callable;
+    Bound::input_count;
+  } &&
+  Bound::input_count >= 2UZ &&
+  zip_traceable_arguments<
+    typename Bound::callable,
+    Element,
+    std::make_index_sequence<Bound::input_count>,
+    typename arguments_of<Bound>::type
+  >;
+
 export template<class Predicate, class Element, class... Arguments>
 concept traceable_predicate_call =
   scalar<Element> &&
@@ -411,6 +454,67 @@ trace_with_uniform() -> std::vector<instruction>
     std::type_identity<argument_tuple> {},
     std::make_index_sequence<std::tuple_size_v<argument_tuple>> {});
   target.emit_result(kind_of<Element>, parameter.id());
+  return std::move(target).instructions();
+}
+
+template<
+  class Operation,
+  std::size_t FirstSlot,
+  scalar      Element,
+  class... Arguments,
+  std::size_t... Inputs,
+  std::size_t... Indices
+>
+constexpr
+auto
+trace_zip_call(
+  recorder& target,
+  std::index_sequence<Inputs...>,
+  std::type_identity<std::tuple<Arguments...>>,
+  std::index_sequence<Indices...>) -> value<Element>
+{
+  const std::tuple<zip_input_value<Element, Inputs>...> inputs {
+    zip_input_value<Element, Inputs> {
+      target, target.emit_parameter(kind_of<Element>)
+    }...,
+  };
+  [[maybe_unused]]
+  constexpr auto offsets = argument_offsets<Arguments...>();
+  [[maybe_unused]]
+  const std::tuple<value<Arguments>...> arguments {
+    value<Arguments> {
+      target,
+      target.emit_argument(
+        kind_of<Arguments>, std::uint32_t {FirstSlot + offsets[ Indices ]}),
+    }...,
+  };
+  return Operation {}(
+    std::get<Inputs>(inputs)..., std::get<Indices>(arguments)...);
+}
+
+template<
+  scalar Element,
+  class Bound,
+  std::size_t   FirstSlot,
+  std::uint32_t ArgumentMember
+>
+  requires zip_traceable<Bound, Element>
+constexpr
+auto
+trace_zip() -> std::vector<instruction>
+{
+  using argument_tuple = typename arguments_of<Bound>::type;
+
+  recorder             target {ArgumentMember};
+  const value<Element> result = trace_zip_call<
+    typename Bound::callable,
+    FirstSlot,
+    Element
+  >(target,
+    std::make_index_sequence<Bound::input_count> {},
+    std::type_identity<argument_tuple> {},
+    std::make_index_sequence<std::tuple_size_v<argument_tuple>> {});
+  target.emit_result(kind_of<Element>, result.id());
   return std::move(target).instructions();
 }
 
