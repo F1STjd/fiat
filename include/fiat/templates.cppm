@@ -138,6 +138,31 @@ inline constexpr auto reduce_uint64_words =
 #embed "reduce_uint64.spv"
   }));
 
+inline constexpr auto reduce_two_inputs_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_float.spv"
+  }));
+inline constexpr auto reduce_two_inputs_int_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_int.spv"
+  }));
+inline constexpr auto reduce_two_inputs_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_uint.spv"
+  }));
+inline constexpr auto reduce_two_inputs_double_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_double.spv"
+  }));
+inline constexpr auto reduce_two_inputs_int64_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_int64.spv"
+  }));
+inline constexpr auto reduce_two_inputs_uint64_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_uint64.spv"
+  }));
+
 inline constexpr auto reduce_subgroup_float_words =
   assemble_words(std::to_array<unsigned char>({
 #embed "reduce_subgroup_float.spv"
@@ -161,6 +186,31 @@ inline constexpr auto reduce_subgroup_int64_words =
 inline constexpr auto reduce_subgroup_uint64_words =
   assemble_words(std::to_array<unsigned char>({
 #embed "reduce_subgroup_uint64.spv"
+  }));
+
+inline constexpr auto reduce_two_inputs_subgroup_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_subgroup_float.spv"
+  }));
+inline constexpr auto reduce_two_inputs_subgroup_int_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_subgroup_int.spv"
+  }));
+inline constexpr auto reduce_two_inputs_subgroup_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_subgroup_uint.spv"
+  }));
+inline constexpr auto reduce_two_inputs_subgroup_double_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_subgroup_double.spv"
+  }));
+inline constexpr auto reduce_two_inputs_subgroup_int64_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_subgroup_int64.spv"
+  }));
+inline constexpr auto reduce_two_inputs_subgroup_uint64_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "reduce_two_inputs_subgroup_uint64.spv"
   }));
 
 inline constexpr auto scan_inclusive_float_words =
