@@ -173,6 +173,7 @@ export enum class skeleton_kind : std::uint8_t
   transform_with,
   zip_transform_two_inputs,
   reduce,
+  reduce_two_inputs,
   inclusive_scan,
   exclusive_scan,
   histogram,
@@ -185,9 +186,17 @@ export enum class skeleton_kind : std::uint8_t
 
 export constexpr
 auto
-supports_subgroup_collective(skeleton_kind skeleton) noexcept -> bool
+is_reduce_skeleton(skeleton_kind skeleton) noexcept -> bool
 {
   return skeleton == skeleton_kind::reduce ||
+         skeleton == skeleton_kind::reduce_two_inputs;
+}
+
+export constexpr
+auto
+supports_subgroup_collective(skeleton_kind skeleton) noexcept -> bool
+{
+  return is_reduce_skeleton(skeleton) ||
          skeleton == skeleton_kind::inclusive_scan ||
          skeleton == skeleton_kind::exclusive_scan ||
          skeleton == skeleton_kind::histogram ||
@@ -551,6 +560,16 @@ skeleton_words() -> std::span<const std::uint32_t>
         reduce_subgroup_int64_words,
         reduce_subgroup_uint64_words);
     }
+    else if constexpr (Skeleton == skeleton_kind::reduce_two_inputs)
+    {
+      return element_words<Element>(
+        reduce_two_inputs_subgroup_float_words,
+        reduce_two_inputs_subgroup_int_words,
+        reduce_two_inputs_subgroup_uint_words,
+        reduce_two_inputs_subgroup_double_words,
+        reduce_two_inputs_subgroup_int64_words,
+        reduce_two_inputs_subgroup_uint64_words);
+    }
     else if constexpr (Skeleton == skeleton_kind::inclusive_scan)
     {
       if constexpr (Scan == scan_method::chained_scan)
@@ -672,6 +691,16 @@ skeleton_words() -> std::span<const std::uint32_t>
       reduce_double_words,
       reduce_int64_words,
       reduce_uint64_words);
+  }
+  else if constexpr (Skeleton == skeleton_kind::reduce_two_inputs)
+  {
+    return element_words<Element>(
+      reduce_two_inputs_float_words,
+      reduce_two_inputs_int_words,
+      reduce_two_inputs_uint_words,
+      reduce_two_inputs_double_words,
+      reduce_two_inputs_int64_words,
+      reduce_two_inputs_uint64_words);
   }
   else if constexpr (Skeleton == skeleton_kind::inclusive_scan)
   {
