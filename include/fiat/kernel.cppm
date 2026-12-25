@@ -75,6 +75,7 @@ inline constexpr std::size_t partial_result_offset {sizeof(Element)};
 
 export inline constexpr std::size_t stable_scatter_argument_capacity {20UZ};
 export inline constexpr std::size_t compact_argument_capacity {22UZ};
+export inline constexpr std::size_t reduce_two_inputs_argument_capacity {22UZ};
 
 export inline constexpr std::string_view transform_entry {"fiat_transform"};
 
@@ -150,17 +151,38 @@ struct transform_stage
   typename arguments_of<Operation>::type arguments {};
 };
 
+namespace detail
+{
+
+template<scalar Element, std::size_t>
+using input_port = port<Element, port_access::read>;
+
+template<scalar Element, class OutputPort, class Inputs>
+struct indexed_ports;
+
+template<scalar Element, class OutputPort, std::size_t... Inputs>
+struct indexed_ports<Element, OutputPort, std::index_sequence<Inputs...>>
+{
+  using type = std::tuple<input_port<Element, Inputs>..., OutputPort>;
+};
+
+} // namespace detail
+
 export template<
   class Operation,
   class Combine,
   class Identity,
-  class Epilogue       = identity,
-  collective_path Path = device_chosen_t
+  class Epilogue         = identity,
+  collective_path Path   = device_chosen_t,
+  std::size_t     Inputs = 1UZ
 >
+  requires (Inputs == 1UZ || Inputs == 2UZ)
 struct reduce_stage
 {
-  static constexpr stage_class    kind {stage_class::sink};
-  static constexpr skeleton_kind  skeleton {skeleton_kind::reduce};
+  static constexpr stage_class   kind {stage_class::sink};
+  static constexpr skeleton_kind skeleton {
+    Inputs == 2UZ ? skeleton_kind::reduce_two_inputs : skeleton_kind::reduce,
+  };
   static constexpr stage_schedule schedule {.collective = collective_of<Path>};
   static constexpr std::array     dispatches {
     dispatch_rule {
@@ -173,16 +195,23 @@ struct reduce_stage
     .scratch_bytes = detail::partial_scratch_bytes_for<Identity>,
   };
 
+  static constexpr std::size_t input_count {Inputs};
+
   template<std::same_as<Identity> Element>
-  using ports = std::tuple<
-    port<Element, port_access::read>,
-    port<Element, port_access::write, 1U>
-  >;
+  using ports = typename detail::indexed_ports<
+    Element,
+    port<Element, port_access::write, 1U>,
+    std::make_index_sequence<Inputs>
+  >::type;
 
   using leading_arguments = std::tuple<Identity>;
 
+  static constexpr splice_point head_splice_point {
+    Inputs == 2UZ ? splice_point::zip_operation : splice_point::operation,
+  };
+
   using splices = std::tuple<
-    splice_operation<splice_point::operation, Operation>,
+    splice_operation<head_splice_point, Operation>,
     splice_operation<splice_point::combine, Combine>,
     splice_operation<splice_point::epilogue, Epilogue>
   >;
@@ -909,21 +938,6 @@ struct bound_zip_operation
   static constexpr std::size_t input_count {Inputs};
 };
 
-template<scalar Element, std::size_t>
-using zip_input_port = port<Element, port_access::read>;
-
-template<scalar Element, class Inputs>
-struct zip_ports;
-
-template<scalar Element, std::size_t... Inputs>
-struct zip_ports<Element, std::index_sequence<Inputs...>>
-{
-  using type = std::tuple<
-    zip_input_port<Element, Inputs>...,
-    port<Element, port_access::write>
-  >;
-};
-
 export template<class Operation>
 struct zip_transform_stage
 {
@@ -938,8 +952,11 @@ struct zip_transform_stage
   static constexpr std::size_t input_count {Operation::input_count};
 
   template<scalar Element>
-  using ports =
-    typename zip_ports<Element, std::make_index_sequence<input_count>>::type;
+  using ports = typename detail::indexed_ports<
+    Element,
+    port<Element, port_access::write>,
+    std::make_index_sequence<input_count>
+  >::type;
 
   using splices =
     std::tuple<splice_operation<splice_point::zip_operation, Operation>>;
@@ -1043,6 +1060,24 @@ operator |(
   -> reduce_stage<chain<Left...>, Combine, Identity, identity, Path>
 { return {.arguments = std::tuple_cat(right.arguments, left.arguments)}; }
 
+export
+template<class Operation, class Combine, class Identity, class Path>
+constexpr auto
+operator |(
+  zip_transform_stage<Operation>                           left,
+  reduce_stage<chain<>, Combine, Identity, identity, Path> right)
+  -> reduce_stage<Operation, Combine, Identity, identity, Path, 2UZ>
+{
+  using fused_stage =
+    reduce_stage<Operation, Combine, Identity, identity, Path, 2UZ>;
+  static_assert(
+    argument_words<decltype(fused_stage::arguments)> <=
+      reduce_two_inputs_argument_capacity,
+    "a fused zip_transform and reduce takes at most 22 argument words, the "
+    "identity included");
+  return {.arguments = std::tuple_cat(right.arguments, left.arguments)};
+}
+
 template<class Epilogue, class... Next>
 struct extended_epilogue;
 
@@ -1065,18 +1100,20 @@ template<
   class Identity,
   class Epilogue,
   class Path,
+  std::size_t Inputs,
   class... Next
 >
 constexpr auto
 operator |(
-  reduce_stage<Operation, Combine, Identity, Epilogue, Path> left,
-  transform_stage<chain<Next...>>                            right)
+  reduce_stage<Operation, Combine, Identity, Epilogue, Path, Inputs> left,
+  transform_stage<chain<Next...>>                                    right)
   -> reduce_stage<
     Operation,
     Combine,
     Identity,
     typename extended_epilogue<Epilogue, Next...>::type,
-    Path
+    Path,
+    Inputs
   >
 { return {.arguments = std::tuple_cat(left.arguments, right.arguments)}; }
 
@@ -1092,6 +1129,123 @@ static_assert(
 static_assert(
   !archetype_stage<reduce_stage<chain<>, plus, std::uint32_t>, float>,
   "the reduce identity has the array's element type");
+
+template<
+  scalar Element,
+  class Operation,
+  class Combine,
+  class Epilogue,
+  class Path
+>
+consteval
+auto
+matches_reduce_two_inputs_splice(
+  reduce_stage<Operation, Combine, Element, Epilogue, Path, 2UZ> stage) -> bool
+{
+  using stage_type =
+    reduce_stage<Operation, Combine, Element, Epilogue, Path, 2UZ>;
+  constexpr std::uint32_t argument_member {
+    dispatch_push_of<stage_type, Element>.argument_member(),
+  };
+  constexpr std::size_t identity_slots {
+    argument_words<typename stage_type::leading_arguments>,
+  };
+  constexpr std::size_t epilogue_slot {
+    identity_slots + argument_words<typename arguments_of<Operation>::type>,
+  };
+  constexpr collective_method method {
+    collective_of<Path>.value_or(collective_method::workgroup),
+  };
+  const std::vector<instruction> zip_instructions =
+    detail::trace_zip<Element, Operation, identity_slots, argument_member>();
+  const std::vector<instruction> combine_instructions =
+    detail::trace_binary<Element, Combine>();
+  const std::vector<instruction> epilogue_instructions =
+    detail::trace_from_slot<Element, Epilogue, epilogue_slot, argument_member>();
+
+  return std::ranges::equal(
+    compile<Element>(stage),
+    splice<Element>(
+      skeleton_words<skeleton_kind::reduce_two_inputs, Element, method>(),
+      std::array {
+        detail::symbol_trace {
+          .symbol       = operation_symbol,
+          .instructions = zip_instructions,
+        },
+        detail::symbol_trace {
+          .symbol       = combine_symbol,
+          .instructions = combine_instructions,
+        },
+        detail::symbol_trace {
+          .symbol       = epilogue_symbol,
+          .instructions = epilogue_instructions,
+        },
+      }));
+}
+
+static_assert(
+  matches_reduce_two_inputs_splice<float>(
+    zip_transform(std::cw<2UZ>, multiplies {}) | reduce(plus {}, 0.0F)),
+  "the stage protocol compiles fused zip_transform and reduce to the spliced "
+  "template words");
+static_assert(
+  matches_reduce_two_inputs_splice<double>(
+    zip_transform(std::cw<2UZ>, multiplies {}) | reduce(plus {}, 0.0)),
+  "the stage protocol compiles fused zip_transform and reduce to the spliced "
+  "template words");
+static_assert(
+  matches_reduce_two_inputs_splice<std::uint64_t>(
+    zip_transform(std::cw<2UZ>, multiplies {}) |
+    reduce(plus {}, std::uint64_t {0})),
+  "the stage protocol compiles fused zip_transform and reduce to the spliced "
+  "template words");
+static_assert(
+  matches_reduce_two_inputs_splice<std::int64_t>(
+    zip_transform(std::cw<2UZ>, multiplies {}) |
+    reduce(plus {}, std::int64_t {0})),
+  "the stage protocol compiles fused zip_transform and reduce to the spliced "
+  "template words");
+static_assert(
+  matches_reduce_two_inputs_splice<float>(
+    zip_transform(
+      std::cw<2UZ>,
+      [](auto& base, auto& scaled, auto factor) -> auto {
+        return factor * (base * scaled);
+      },
+      2.0F) |
+    reduce(plus {}, 0.0F) |
+    transform(plus {}, 1.0F)),
+  "the stage protocol compiles fused arguments and epilogue to the spliced "
+  "template words");
+
+using zip_reduce_float_stage =
+  decltype(zip_transform(std::cw<2UZ>, multiplies {}) | reduce(plus {}, 0.0F));
+using zip_reduce_double_stage =
+  decltype(zip_transform(std::cw<2UZ>, multiplies {}) | reduce(plus {}, 0.0));
+
+static_assert(
+  skeleton_push_of<zip_reduce_float_stage, float>.argument_offset() == 40UZ,
+  "fused zip_transform and reduce arguments start after the two inputs, the "
+  "result, the scratch, count and first");
+static_assert(
+  skeleton_push_of<zip_reduce_float_stage, float>.arguments ==
+    reduce_two_inputs_argument_capacity,
+  "fused zip_transform and reduce keeps 22 argument words after the four "
+  "ports; the identity takes the first");
+static_assert(
+  dispatch_push_of<zip_reduce_float_stage, float>.argument_member() == 6U,
+  "the fused zip_transform and reduce template reads its arguments from push "
+  "member 6");
+static_assert(
+  skeleton_push_of<zip_reduce_double_stage, double>.size() == 128UZ,
+  "the 64-bit fused zip_transform and reduce fits the 128-byte skeleton push "
+  "block");
+static_assert(
+  !archetype_stage<
+    decltype(zip_transform(std::cw<2UZ>, multiplies {}) | reduce(plus {}, 0U)),
+    float
+  >,
+  "the fused zip_transform and reduce identity has the array's element type");
 
 export
 template<
@@ -1216,13 +1370,22 @@ template<
   class Identity,
   class Epilogue,
   class Existing,
+  std::size_t     Inputs,
   collective_path Path
 >
 constexpr auto
 operator |(
-  reduce_stage<Operation, Combine, Identity, Epilogue, Existing> stage, Path)
-  -> reduce_stage<Operation, Combine, Identity, Epilogue, Path>
+  reduce_stage<Operation, Combine, Identity, Epilogue, Existing, Inputs> stage,
+  Path) -> reduce_stage<Operation, Combine, Identity, Epilogue, Path, Inputs>
 { return {.arguments = std::move(stage.arguments)}; }
+
+static_assert(
+  matches_reduce_two_inputs_splice<float>(
+    zip_transform(std::cw<2UZ>, multiplies {}) |
+    reduce(plus {}, 0.0F) |
+    forced_path<collective_method::subgroup>),
+  "the stage protocol compiles the subgroup fused zip_transform and reduce to "
+  "the spliced template words");
 
 export
 template<
