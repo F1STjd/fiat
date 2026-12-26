@@ -161,6 +161,7 @@ inline constexpr std::optional<compact_method>
 export struct stage_schedule
 {
   std::uint32_t                    group_size {};
+  std::uint32_t                    group_size_y {1U};
   std::uint32_t                    items_per_invocation {1U};
   std::optional<collective_method> collective;
   std::optional<scan_method>       scan;
@@ -182,6 +183,7 @@ export enum class skeleton_kind : std::uint8_t
   scatter,
   predicate,
   compact,
+  stencil,
 };
 
 export constexpr
@@ -246,6 +248,7 @@ export enum class dispatch_extent : std::uint8_t
 {
   per_element,
   grid_stride,
+  grid_2d,
 };
 
 export struct dispatch_rule
@@ -769,6 +772,13 @@ skeleton_words() -> std::span<const std::uint32_t>
       predicate_double_words,
       predicate_int64_words,
       predicate_uint64_words);
+  }
+  else if constexpr (Skeleton == skeleton_kind::stencil)
+  {
+    static_assert(
+      std::same_as<Element, float>,
+      "fiat::stencil has a SPIR-V template for float only");
+    return std::span<const std::uint32_t> {stencil_float_words};
   }
   else if constexpr (Skeleton == skeleton_kind::compact)
   {

@@ -515,6 +515,11 @@ inline constexpr auto compact_subgroup_uint64_words =
 #embed "compact_subgroup_uint64.spv"
   }));
 
+inline constexpr auto stencil_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "stencil_float.spv"
+  }));
+
 #if defined(__clang__)
   #pragma clang diagnostic pop
 #endif

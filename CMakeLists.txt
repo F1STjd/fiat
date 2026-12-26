@@ -128,6 +128,10 @@ foreach(ELEMENT IN ITEMS float int uint double int64 uint64)
   endforeach()
 endforeach()
 
+set(ELEMENT float)
+fiat_configure_element_tokens(float)
+fiat_add_template(stencil_float stencil)
+
 foreach(ELEMENT IN ITEMS uint uint64)
   fiat_configure_element_tokens(${ELEMENT})
   set(KEY "${ELEMENT}")

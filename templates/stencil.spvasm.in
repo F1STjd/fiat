@@ -1,0 +1,111 @@
+; fiat stencil template. @ELEMENT@ = float (CMake configure_file).
+; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
+; One invocation per grid cell. GlobalInvocationId.x is the column, .y the row.
+; Row-major index = row * width + column.
+; The outer ring of cells is fixed: a boundary invocation stores its own input value.
+; An interior invocation stores weight * (left + right + up + down).
+; Push block: input address at byte 0, output address at byte 8, width at byte 16,
+; height at byte 20, weight at byte 24.
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %main "fiat_stencil" %global_id %push
+               OpExecutionModeId %main LocalSizeId %local_size_x %local_size_y %one
+               OpDecorate %global_id BuiltIn GlobalInvocationId
+               OpDecorate %local_size_x SpecId 0
+               OpDecorate %local_size_y SpecId 9
+               OpDecorate %element_pointer ArrayStride @ELEMENT_BYTES@
+               OpDecorate %push_type Block
+               OpMemberDecorate %push_type 0 Offset 0
+               OpMemberDecorate %push_type 1 Offset 8
+               OpMemberDecorate %push_type 2 Offset 16
+               OpMemberDecorate %push_type 3 Offset 20
+               OpMemberDecorate %push_type 4 Offset 24
+       %void = OpTypeVoid
+       %bool = OpTypeBool
+      %float = OpTypeFloat 32
+       %uint = OpTypeInt 32 0
+     %uint_3 = OpTypeVector %uint 3
+%element_pointer = OpTypePointer PhysicalStorageBuffer %@ELEMENT@
+  %push_type = OpTypeStruct %element_pointer %element_pointer %uint %uint %@ELEMENT@
+%push_pointer = OpTypePointer PushConstant %push_type
+%push_element_pointer = OpTypePointer PushConstant %element_pointer
+%push_uint_pointer = OpTypePointer PushConstant %uint
+%push_value_pointer = OpTypePointer PushConstant %@ELEMENT@
+%input_uint_3_pointer = OpTypePointer Input %uint_3
+  %main_type = OpTypeFunction %void
+    %input_port = OpConstant %uint 0
+   %output_port = OpConstant %uint 1
+  %width_member = OpConstant %uint 2
+ %height_member = OpConstant %uint 3
+ %weight_member = OpConstant %uint 4
+       %zero = OpConstant %uint 0
+        %one = OpConstant %uint 1
+%local_size_x = OpSpecConstant %uint 32
+%local_size_y = OpSpecConstant %uint 8
+  %global_id = OpVariable %input_uint_3_pointer Input
+       %push = OpVariable %push_pointer PushConstant
+       %main = OpFunction %void None %main_type
+      %entry = OpLabel
+ %invocation = OpLoad %uint_3 %global_id
+     %column = OpCompositeExtract %uint %invocation 0
+        %row = OpCompositeExtract %uint %invocation 1
+%width_pointer = OpAccessChain %push_uint_pointer %push %width_member
+      %width = OpLoad %uint %width_pointer
+%height_pointer = OpAccessChain %push_uint_pointer %push %height_member
+     %height = OpLoad %uint %height_pointer
+%column_inside = OpULessThan %bool %column %width
+  %row_inside = OpULessThan %bool %row %height
+     %inside = OpLogicalAnd %bool %column_inside %row_inside
+               OpSelectionMerge %done None
+               OpBranchConditional %inside %cell %done
+       %cell = OpLabel
+  %row_start = OpIMul %uint %row %width
+      %index = OpIAdd %uint %row_start %column
+%input_member = OpAccessChain %push_element_pointer %push %input_port
+      %input = OpLoad %element_pointer %input_member
+%output_member = OpAccessChain %push_element_pointer %push %output_port
+     %output = OpLoad %element_pointer %output_member
+%output_element = OpPtrAccessChain %element_pointer %output %index
+%left_edge = OpIEqual %bool %column %zero
+%top_edge = OpIEqual %bool %row %zero
+%next_column = OpIAdd %uint %column %one
+%right_edge = OpIEqual %bool %next_column %width
+   %next_row = OpIAdd %uint %row %one
+%bottom_edge = OpIEqual %bool %next_row %height
+%horizontal_edge = OpLogicalOr %bool %left_edge %right_edge
+%vertical_edge = OpLogicalOr %bool %top_edge %bottom_edge
+   %boundary = OpLogicalOr %bool %horizontal_edge %vertical_edge
+               OpSelectionMerge %stored None
+               OpBranchConditional %boundary %fixed %interior
+      %fixed = OpLabel
+%fixed_element = OpPtrAccessChain %element_pointer %input %index
+%fixed_value = OpLoad %@ELEMENT@ %fixed_element Aligned @ELEMENT_BYTES@
+               OpStore %output_element %fixed_value Aligned @ELEMENT_BYTES@
+               OpBranch %stored
+   %interior = OpLabel
+ %left_index = OpISub %uint %index %one
+%right_index = OpIAdd %uint %index %one
+   %up_index = OpISub %uint %index %width
+ %down_index = OpIAdd %uint %index %width
+%left_element = OpPtrAccessChain %element_pointer %input %left_index
+       %left = OpLoad %@ELEMENT@ %left_element Aligned @ELEMENT_BYTES@
+%right_element = OpPtrAccessChain %element_pointer %input %right_index
+      %right = OpLoad %@ELEMENT@ %right_element Aligned @ELEMENT_BYTES@
+  %up_element = OpPtrAccessChain %element_pointer %input %up_index
+         %up = OpLoad %@ELEMENT@ %up_element Aligned @ELEMENT_BYTES@
+%down_element = OpPtrAccessChain %element_pointer %input %down_index
+       %down = OpLoad %@ELEMENT@ %down_element Aligned @ELEMENT_BYTES@
+%horizontal_sum = OpFAdd %@ELEMENT@ %left %right
+%vertical_sum = OpFAdd %@ELEMENT@ %up %down
+        %sum = OpFAdd %@ELEMENT@ %horizontal_sum %vertical_sum
+%weight_pointer = OpAccessChain %push_value_pointer %push %weight_member
+     %weight = OpLoad %@ELEMENT@ %weight_pointer
+     %result = OpFMul %@ELEMENT@ %weight %sum
+               OpStore %output_element %result Aligned @ELEMENT_BYTES@
+               OpBranch %stored
+     %stored = OpLabel
+               OpBranch %done
+       %done = OpLabel
+               OpReturn
+               OpFunctionEnd

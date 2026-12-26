@@ -1697,4 +1697,50 @@ static_assert(
   !archetype_stage<compact_stage<bound_predicate<greater, std::uint32_t>>, float>,
   "compact runtime arguments match the array element type");
 
+export inline constexpr std::string_view stencil_entry {"fiat_stencil"};
+export inline constexpr std::uint32_t    stencil_group_size_x {32U};
+export inline constexpr std::uint32_t    stencil_group_size_y {8U};
+export inline constexpr std::uint32_t    stencil_group_size_y_constant_id {9U};
+
+export struct stencil_stage
+{
+  static constexpr stage_class    kind {stage_class::elementwise};
+  static constexpr skeleton_kind  skeleton {skeleton_kind::stencil};
+  static constexpr stage_schedule schedule {
+    .group_size   = stencil_group_size_x,
+    .group_size_y = stencil_group_size_y,
+  };
+  static constexpr std::array dispatches {
+    dispatch_rule {
+      .entry  = stencil_entry,
+      .extent = dispatch_extent::grid_2d,
+    },
+  };
+
+  template<scalar Element>
+  using ports = std::tuple<
+    port<Element, port_access::read>,
+    port<Element, port_access::write>
+  >;
+
+  using splices = std::tuple<>;
+
+  using leading_arguments = std::tuple<float>;
+
+  std::tuple<float> arguments {};
+};
+
+export constexpr
+auto
+stencil(float weight) -> stencil_stage
+{ return {.arguments = {weight}}; }
+
+static_assert(
+  skeleton_push_of<stencil_stage, float>.argument_offset() == 24UZ,
+  "stencil arguments start after the two addresses, the width and the "
+  "height");
+static_assert(
+  std::ranges::equal(compile<float>(stencil(0.25F)), stencil_float_words),
+  "fiat::stencil compiles to the stencil template words");
+
 } // namespace fiat
