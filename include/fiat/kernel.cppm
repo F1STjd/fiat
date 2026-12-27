@@ -108,6 +108,7 @@ export inline constexpr std::uint32_t spin_limit_constant_id {5U};
 export inline constexpr std::uint32_t tile_group_size {256U};
 export inline constexpr std::uint32_t default_items_per_invocation {16U};
 export inline constexpr std::uint32_t items_per_invocation_limit {32U};
+export inline constexpr std::uint32_t partition_digit_bits_limit {11U};
 
 namespace detail
 {
@@ -488,6 +489,21 @@ histogram(Key, Arguments... arguments) -> histogram_stage<Buckets, Mode, Key>
   return {.arguments = {arguments...}};
 }
 
+export
+template<
+  histogram_mode Mode = histogram_mode::privatized,
+  class Key,
+  class... Arguments
+>
+  requires requires { std::remove_cvref_t<Key>::bits; }
+constexpr auto
+histogram(Key key, Arguments... arguments)
+  -> histogram_stage<(1U << std::remove_cvref_t<Key>::bits), Mode, Key>
+{
+  return histogram<(1U << std::remove_cvref_t<Key>::bits), Mode>(
+    key, arguments...);
+}
+
 static_assert(
   dispatch_push_of<
     histogram_stage<16U, histogram_mode::global, identity>,
@@ -568,10 +584,11 @@ tile_histogram(Key, Arguments... arguments)
   if constexpr (requires { Key::bits; })
   {
     static_assert(
-      Key::bits >= 1U && Key::bits <= 8U,
-      "fiat::tile_histogram bits must be between 1 and 8");
+      Key::bits >= 1U && Key::bits <= partition_digit_bits_limit,
+      "fiat::tile_histogram bits must be inside the partition digit limit");
     static_assert(
-      Buckets == (Key::bits <= 8U ? (1U << Key::bits) : 0U),
+      Buckets ==
+        (Key::bits <= partition_digit_bits_limit ? (1U << Key::bits) : 0U),
       "fiat::tile_histogram buckets must equal 1U << bits");
   }
   static_assert(
@@ -590,6 +607,21 @@ static_assert(
     argument_capacity,
   "the tile-histogram template keeps 26 argument words after the input and "
   "histogram");
+
+export
+template<class Key, class... Arguments>
+  requires requires { std::remove_cvref_t<Key>::bits; }
+constexpr auto
+tile_histogram(Key key, Arguments... arguments) -> tile_histogram_stage<
+  (1U << std::remove_cvref_t<Key>::bits),
+  Key,
+  device_chosen_t,
+  default_items_per_invocation
+>
+{
+  return tile_histogram<(1U << std::remove_cvref_t<Key>::bits)>(
+    key, arguments...);
+}
 
 export template<
   std::uint32_t Buckets,
@@ -663,10 +695,11 @@ stable_scatter(Key, Arguments... arguments)
   if constexpr (requires { Key::bits; })
   {
     static_assert(
-      Key::bits >= 1U && Key::bits <= 8U,
-      "fiat::stable_scatter bits must be between 1 and 8");
+      Key::bits >= 1U && Key::bits <= partition_digit_bits_limit,
+      "fiat::stable_scatter bits must be inside the partition digit limit");
     static_assert(
-      Buckets == (Key::bits <= 8U ? (1U << Key::bits) : 0U),
+      Buckets ==
+        (Key::bits <= partition_digit_bits_limit ? (1U << Key::bits) : 0U),
       "fiat::stable_scatter buckets must equal 1U << bits");
   }
   static_assert(
@@ -684,6 +717,53 @@ static_assert(
   skeleton_push_of<stable_scatter_stage<16U, 0U, identity>, std::uint32_t>.arguments ==
     stable_scatter_argument_capacity,
   "the stable-scatter template keeps 20 argument words after its five ports");
+
+export
+template<class Key, class... Rest>
+  requires requires { std::remove_cvref_t<Key>::bits; }
+constexpr auto
+stable_scatter(Key key, Rest... rest)
+{
+  constexpr std::uint32_t companions_tags {
+    (0U + ... + (companions_tag<std::remove_cvref_t<Rest>> ? 1U : 0U)),
+  };
+  static_assert(
+    companions_tags <= 1U,
+    "fiat::stable_scatter takes at most one fiat::companions tag");
+
+  constexpr std::uint32_t comapnion_count {
+    [] consteval -> std::uint32_t {
+      std::uint32_t count {};
+      (
+        [ & ] {
+          if constexpr (companions_tag<std::remove_cvref_t<Rest>>)
+          {
+            count = std::remove_cvref_t<Rest>::count;
+          }
+        }(),
+        ...);
+      return count;
+    }(),
+  };
+
+  const auto runtime = std::tuple_cat([ & ] {
+    if constexpr (companions_tag<std::remove_cvref_t<Rest>>)
+    {
+      return std::tuple {};
+    }
+    else
+    {
+      return std::tuple {rest};
+    }
+  }()...);
+
+  return [ & ]<std::size_t... Indexes>(std::index_sequence<Indexes...>) {
+    return stable_scatter<
+      (1U << std::remove_cvref_t<Key>::bits),
+      comapnion_count
+    >(key, std::get<Indexes>(runtime)...);
+  }(std::make_index_sequence<std::tuple_size_v<decltype(runtime)>> {});
+}
 
 export template<class Operation, class... Arguments>
 struct bound_operation
