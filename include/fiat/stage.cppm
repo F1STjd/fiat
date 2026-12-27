@@ -57,6 +57,14 @@ struct forced_path_t
 export template<collective_method Method>
 inline constexpr forced_path_t<Method> forced_path {};
 
+export inline constexpr auto workgroup {
+  forced_path<collective_method::workgroup>,
+};
+
+export inline constexpr auto subgroup {
+  forced_path<collective_method::subgroup>,
+};
+
 template<class Path>
 inline constexpr bool is_collective_path {false};
 
@@ -96,6 +104,14 @@ concept forced_chained_scan =
 
 export template<scan_method Method>
 inline constexpr forced_scan_method_t<Method> forced_scan_method {};
+
+export inline constexpr auto reduce_the_scan {
+  forced_scan_method<scan_method::reduce_then_scan>,
+};
+
+export inline constexpr auto chained_scan {
+  forced_scan_method<scan_method::chained_scan>,
+};
 
 template<class Path>
 inline constexpr bool is_scan_method_path {false};

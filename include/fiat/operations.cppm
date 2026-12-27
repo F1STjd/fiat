@@ -127,6 +127,22 @@ struct digit
   }
 };
 
+export template<std::uint32_t Count>
+struct companions_t
+{
+  static_assert(Count <= 1U, "fiat::companions count must be 0 or 1");
+  static constexpr std::uint32_t count {Count};
+};
+
+export template<std::uint32_t Count>
+inline constexpr companions_t<Count> companions {};
+
+export template<class Type>
+concept companions_tag = std::same_as<Type, companions_t<Type::count>>;
+
+export template<class Type>
+concept digit_width_tag = std::same_as<Type, digit<Type::bits>>;
+
 export struct greater
 {
   template<scalar Type>
