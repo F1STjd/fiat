@@ -1431,13 +1431,21 @@ radix_sort()
     std::same_as<KeyElement, std::uint32_t> ||
       std::same_as<KeyElement, std::uint64_t>,
     "fiat::radix_sort sorts std::uint32_t or std::uint64_t keys");
-  static_assert(Bits == 8U, "fiat::radix_sort sorts 8-bit digits");
+  static_assert(
+    Bits >= 1U && Bits <= partition_digit_bits_limit,
+    "fiat::radix_sort digit bits must be inside the partition digit limit");
 
   constexpr std::uint32_t digit_bits {Bits};
   constexpr std::uint32_t buckets {1U << digit_bits};
+  constexpr std::uint32_t key_bits {std::numeric_limits<KeyElement>::digits};
   constexpr std::size_t   pass_count {
-    std::size_t {std::numeric_limits<KeyElement>::digits} / digit_bits,
+    std::size_t {key_bits + digit_bits - 1UZ} / digit_bits,
   };
+  static_assert(
+    pass_count % 2UZ == 0UZ,
+    "fiat::radix_sort needs an even pass count, so the sorted keys end in the "
+    "array they started in");
+
   constexpr std::size_t identities_per_pass {4UZ};
   constexpr std::size_t offsets_allocation {
     scan_method_of<ScanMethod> == scan_method::chained_scan ? 3UZ : 2UZ,
@@ -1512,6 +1520,127 @@ radix_sort()
       digit<digit_bits> {},
       pass * digit_bits);
   });
+}
+
+export
+template<unsigned_scalar KeyElement, class... Policies>
+consteval auto
+radix_sort(Policies... policies)
+{
+  constexpr std::uint32_t digit_tags {
+    (0U + ... + (digit_width_tag<std::remove_cvref_t<Policies>> ? 1U : 0U)),
+  };
+  constexpr std::uint32_t companion_tags {
+    (0U + ... + (companions_tag<std::remove_cvref_t<Policies>> ? 1U : 0U)),
+  };
+  constexpr std::uint32_t path_tags {
+    (0U +
+      ... +
+      (collective_path<std::remove_cvref_t<Policies>> &&
+            !scan_method_path<std::remove_cvref_t<Policies>>
+          ? 1U
+          : 0U)),
+  };
+  constexpr std::uint32_t scan_tags {
+    (0U +
+      ... +
+      (scan_method_path<std::remove_cvref_t<Policies>> &&
+            !collective_path<std::remove_cvref_t<Policies>>
+          ? 1U
+          : 0U)),
+  };
+  static_assert(
+    digit_tags <= 1U, "fiat::radix_sort takes at most one fiat::digit");
+  static_assert(
+    companion_tags <= 1U,
+    "fiat::radix_sort takes at most one fiat::companions tag");
+  static_assert(
+    path_tags <= 1U, "fiat::radix_sort takes at most one collective path");
+  static_assert(
+    scan_tags <= 1U, "fiat::radix_sort takes at most one scan method");
+  static_assert(
+    digit_tags + companion_tags + path_tags + scan_tags == sizeof...(Policies),
+    "fiat::radix_sort policy arguments are a fiat::digit, a fiat::companions "
+    "tag, a collective path or a scan method");
+
+  constexpr std::uint32_t bits {
+    [] consteval -> std::uint32_t {
+      std::uint32_t value {8U};
+      (
+        [ & ] {
+          if constexpr (digit_width_tag<std::remove_cvref_t<Policies>>)
+          {
+            value = std::remove_cvref_t<Policies>::bits;
+          }
+        }(),
+        ...);
+      return value;
+    }(),
+  };
+  constexpr std::uint32_t companion_count {
+    [] consteval -> std::uint32_t {
+      std::uint32_t value {};
+      (
+        [ & ] {
+          if constexpr (companions_tag<std::remove_cvref_t<Policies>>)
+          {
+            value = std::remove_cvref_t<Policies>::count;
+          }
+        }(),
+        ...);
+      return value;
+    }(),
+  };
+
+  using path_type = decltype([ & ] consteval {
+    if constexpr (path_tags == 0U) { return device_chosen_t {}; }
+    else
+    {
+      return []<class... Items>(Items... items) {
+        return std::get<0UZ>(std::tuple_cat([ & ] {
+          if constexpr (
+            collective_path<std::remove_cvref_t<Items>> &&
+            !scan_method_path<std::remove_cvref_t<Items>>)
+          {
+            return std::tuple {items};
+          }
+          else
+          {
+            return std::tuple {};
+          }
+        }()...));
+      }(policies...);
+    }
+  }());
+  using scan_type = decltype([ & ] consteval {
+    if constexpr (scan_tags == 0U) { return device_chosen_t {}; }
+    else
+    {
+      return []<class... Items>(Items... items) {
+        return std::get<0UZ>(std::tuple_cat([ & ] {
+          if constexpr (
+            scan_method_path<std::remove_cvref_t<Items>> &&
+            !collective_path<std::remove_cvref_t<Items>>)
+          {
+            return std::tuple {items};
+          }
+          else
+          {
+            return std::tuple {};
+          }
+        }()...));
+      }(policies...);
+    }
+  }());
+
+  return radix_sort<
+    KeyElement,
+    bits,
+    companion_count,
+    path_type,
+    default_items_per_invocation,
+    scan_type
+  >();
 }
 
 } // namespace fiat

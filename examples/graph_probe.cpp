@@ -512,6 +512,56 @@ constexpr fiat::graph_allocation radix_source {
   .region   = fiat::graph_buffer_region::external,
 };
 
+static_assert(std::same_as<
+  decltype(fiat::tile_histogram(fiat::digit<8U> {}, 0U)),
+  decltype(fiat::tile_histogram<256U>(fiat::digit<8U> {}, 0U))
+>);
+static_assert(std::same_as<
+  decltype(fiat::stable_scatter(fiat::digit<8U> {}, 0U)),
+  decltype(fiat::stable_scatter<256U>(fiat::digit<8U> {}, 0U))
+>);
+static_assert(std::same_as<
+  decltype(fiat::stable_scatter(fiat::digit<8U> {}, 0U, fiat::companions<1U>)),
+  decltype(fiat::stable_scatter<256U, 1U>(fiat::digit<8U> {}, 0U))
+>);
+static_assert(std::same_as<
+  decltype(fiat::histogram(fiat::digit<8U> {}, 0U)),
+  decltype(fiat::histogram<256U>(fiat::digit<8U> {}, 0U))
+>);
+static_assert(std::same_as<
+  decltype(fiat::histogram<fiat::histogram_mode::global>(
+    fiat::digit<8U> {}, 0U)),
+  decltype(fiat::histogram<256U, fiat::histogram_mode::global>(
+    fiat::digit<8U> {}, 0U))
+>);
+
+static_assert(std::same_as<
+  decltype(fiat::radix_sort<std::uint32_t>(fiat::companions<1U>)),
+  decltype(fiat::radix_sort<std::uint32_t, 8U, 1U>())
+>);
+static_assert(std::same_as<
+  decltype(fiat::radix_sort<std::uint32_t>(
+    fiat::chained_scan, fiat::companions<1U>)),
+  decltype(fiat::radix_sort<
+    std::uint32_t,
+    8U,
+    1U,
+    fiat::device_chosen_t,
+    fiat::default_items_per_invocation,
+    fiat::forced_scan_method_t<fiat::scan_method::chained_scan>
+  >())
+>);
+static_assert(std::same_as<
+  decltype(fiat::radix_sort<std::uint32_t>(fiat::digit<10U> {})),
+  decltype(fiat::radix_sort<std::uint32_t, 10U>())
+>);
+static_assert(
+  fiat::radix_sort<std::uint32_t, 10U>().analysis.pass_count == 4UZ);
+static_assert(
+  fiat::radix_sort<std::uint64_t, 11U, 1U>().analysis.pass_count == 6UZ);
+static_assert(
+  fiat::radix_sort<std::uint64_t, 11U, 1U>().analysis.dispatch_count == 24UZ);
+
 constexpr auto radix_keys = fiat::radix_sort<std::uint32_t>();
 static_assert(radix_keys.analysis.pass_count == 4UZ);
 static_assert(radix_keys.analysis.pass_node_count == 3UZ);
