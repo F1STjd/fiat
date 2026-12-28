@@ -66,7 +66,7 @@ export struct square
   template<scalar Type>
   constexpr
   auto
-  operator ()(value<Type>& operand) const -> value<Type>
+  operator ()(const value<Type>& operand) const -> value<Type>
   { return operand * operand; }
 };
 

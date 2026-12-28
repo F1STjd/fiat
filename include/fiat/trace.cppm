@@ -225,7 +225,11 @@ public:
     }
     const auto high_index   = emit_constant(scalar_kind::uint32, slot + 1U);
     const auto high_address = push(
-      operation::argument_address, scalar_kind::uint32, member, high_index, 0LL);
+      operation::argument_address,
+      scalar_kind::uint32,
+      member,
+      high_index,
+      0ULL);
     const auto high_bits = push(
       operation::argument_load, scalar_kind::uint32, high_address, 0U, 0ULL);
     const auto pair =
@@ -759,12 +763,12 @@ choose(
 }
 
 export
-template<scalar Type, operand_for<Type> IfFlase>
+template<scalar Type, operand_for<Type> IfFalse>
 constexpr auto
 select(
   const value<bool>& condition,
   const value<Type>& if_true,
-  const IfFlase&     if_false) -> value<Type>
+  const IfFalse&     if_false) -> value<Type>
 { return choose<Type>(condition, if_true, if_false); }
 
 export

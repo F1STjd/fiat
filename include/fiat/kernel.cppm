@@ -731,7 +731,7 @@ stable_scatter(Key key, Rest... rest)
     companions_tags <= 1U,
     "fiat::stable_scatter takes at most one fiat::companions tag");
 
-  constexpr std::uint32_t comapnion_count {
+  constexpr std::uint32_t companion_count {
     [] consteval -> std::uint32_t {
       std::uint32_t count {};
       (
@@ -760,7 +760,7 @@ stable_scatter(Key key, Rest... rest)
   return [ & ]<std::size_t... Indexes>(std::index_sequence<Indexes...>) {
     return stable_scatter<
       (1U << std::remove_cvref_t<Key>::bits),
-      comapnion_count
+      companion_count
     >(key, std::get<Indexes>(runtime)...);
   }(std::make_index_sequence<std::tuple_size_v<decltype(runtime)>> {});
 }

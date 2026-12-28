@@ -105,7 +105,7 @@ concept forced_chained_scan =
 export template<scan_method Method>
 inline constexpr forced_scan_method_t<Method> forced_scan_method {};
 
-export inline constexpr auto reduce_the_scan {
+export inline constexpr auto reduce_then_scan {
   forced_scan_method<scan_method::reduce_then_scan>,
 };
 
@@ -998,7 +998,7 @@ compile(const Stage&)
   static_assert(
     Stage::schedule.compact != compact_method::fallback_chain,
     "fiat::compact with fallback_chain runs as predicate, exclusive_scan and "
-    "scatter, not a single SPIRV-V module");
+    "scatter, not a single SPIR-V module");
   static_assert(
     Stage::schedule.group_size == 0U ||
       std::has_single_bit(Stage::schedule.group_size),

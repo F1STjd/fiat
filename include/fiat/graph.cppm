@@ -1549,6 +1549,11 @@ radix_sort(Policies... policies)
           ? 1U
           : 0U)),
   };
+  constexpr std::uint32_t default_tags {
+    (0U +
+      ... +
+      (std::same_as<std::remove_cvref_t<Policies>, device_chosen_t> ? 1U : 0U)),
+  };
   static_assert(
     digit_tags <= 1U, "fiat::radix_sort takes at most one fiat::digit");
   static_assert(
@@ -1559,7 +1564,11 @@ radix_sort(Policies... policies)
   static_assert(
     scan_tags <= 1U, "fiat::radix_sort takes at most one scan method");
   static_assert(
-    digit_tags + companion_tags + path_tags + scan_tags == sizeof...(Policies),
+    default_tags <= 1U,
+    "fiat::radix_sort takes at most one fiat::device_chosen tag");
+  static_assert(
+    digit_tags + companion_tags + path_tags + scan_tags + default_tags ==
+      sizeof...(Policies),
     "fiat::radix_sort policy arguments are a fiat::digit, a fiat::companions "
     "tag, a collective path or a scan method");
 

@@ -36,7 +36,7 @@
                OpExtension "@RECONVERGENCE_EXTENSION@"
        %glsl = OpExtInstImport "GLSL.std.450"
                OpMemoryModel PhysicalStorageBuffer64 Vulkan
-               OpEntryPoint GLCompute %main "fiat_stable_scatter" %local_id %group_id %subgroup_id %subgroup_count %subgroup_size %subgroup_lane %lane_less_mask %push %shared_counts
+               OpEntryPoint GLCompute %main "fiat_stable_scatter" %local_id %group_id %subgroup_id %subgroup_count %subgroup_size %subgroup_lane %push %shared_counts
                OpExecutionModeId %main LocalSizeId %group_size %one %one
                OpExecutionMode %main @RECONVERGENCE_MODE@
                OpDecorate %fiat_key LinkageAttributes "fiat_key" Import
@@ -46,7 +46,6 @@
                OpDecorate %subgroup_count BuiltIn NumSubgroups
                OpDecorate %subgroup_size BuiltIn SubgroupSize
                OpDecorate %subgroup_lane BuiltIn SubgroupLocalInvocationId
-               OpDecorate %lane_less_mask BuiltIn SubgroupLtMask
                OpDecorate %group_size SpecId 0
                OpDecorate %buckets SpecId 1
                OpDecorate %companions SpecId 2
@@ -82,7 +81,6 @@
 %push_element_pointer = OpTypePointer PushConstant %element_pointer
 %push_uint_pointer = OpTypePointer PushConstant %uint
 %input_uint_3_pointer = OpTypePointer Input %uint_3
-%input_uint_4_pointer = OpTypePointer Input %uint_4
 %input_uint_pointer = OpTypePointer Input %uint
 %main_type = OpTypeFunction %void
    %key_type = OpTypeFunction %uint %@KEY@
@@ -121,7 +119,6 @@
 %subgroup_count = OpVariable %input_uint_pointer Input
 %subgroup_size = OpVariable %input_uint_pointer Input
 %subgroup_lane = OpVariable %input_uint_pointer Input
-%lane_less_mask = OpVariable %input_uint_4_pointer Input
        %push = OpVariable %push_pointer PushConstant
 %shared_counts = OpVariable %shared_array_pointer Workgroup
     %fiat_key = OpFunction %uint None %key_type
@@ -140,7 +137,6 @@
 %subgroups = OpLoad %uint %subgroup_count
 %subgroup_width = OpLoad %uint %subgroup_size
        %lane = OpLoad %uint %subgroup_lane
- %less_lanes = OpLoad %uint_4 %lane_less_mask
 %first_member = OpAccessChain %push_uint_pointer %push %six
       %first = OpLoad %uint %first_member
 %count_member = OpAccessChain %push_uint_pointer %push %five
@@ -223,23 +219,8 @@
 %match_bit_next = OpIAdd %uint %match_bit %one
                OpBranch %match_header
  %match_done = OpLabel
-%lower_peers = OpBitwiseAnd %uint_4 %match %less_lanes
-%lower_counts = OpBitCount %uint_4 %lower_peers
-%lower_x = OpCompositeExtract %uint %lower_counts 0
-%lower_y = OpCompositeExtract %uint %lower_counts 1
-%lower_z = OpCompositeExtract %uint %lower_counts 2
-%lower_w = OpCompositeExtract %uint %lower_counts 3
-%lower_xy = OpIAdd %uint %lower_x %lower_y
-%lower_zw = OpIAdd %uint %lower_z %lower_w
-      %below = OpIAdd %uint %lower_xy %lower_zw
-%peer_counts = OpBitCount %uint_4 %match
-%peer_x = OpCompositeExtract %uint %peer_counts 0
-%peer_y = OpCompositeExtract %uint %peer_counts 1
-%peer_z = OpCompositeExtract %uint %peer_counts 2
-%peer_w = OpCompositeExtract %uint %peer_counts 3
-%peer_xy = OpIAdd %uint %peer_x %peer_y
-%peer_zw = OpIAdd %uint %peer_z %peer_w
-      %peers = OpIAdd %uint %peer_xy %peer_zw
+ %below = OpGroupNonUniformBallotBitCount %uint %subgroup ExclusiveScan %match
+ %peers = OpGroupNonUniformBallotBitCount %uint %subgroup Reduce %match
  %count_slot = OpIAdd %uint %count_row %digit
                OpSelectionMerge %after_base None
                OpBranchConditional %valid %base_body %after_base
