@@ -1823,4 +1823,47 @@ static_assert(
   std::ranges::equal(compile<float>(stencil(0.25F)), stencil_float_words),
   "fiat::stencil compiles to the stencil template words");
 
+export inline constexpr std::string_view contract_entry {"fiat_contract"};
+export inline constexpr std::uint32_t    contract_tile {16U};
+
+export struct contract_stage
+{
+  static constexpr stage_class    kind {stage_class::contraction};
+  static constexpr skeleton_kind  skeleton {skeleton_kind::contract};
+  static constexpr stage_schedule schedule {
+    .group_size   = contract_tile,
+    .group_size_y = contract_tile,
+  };
+  static constexpr std::array dispatches {
+    dispatch_rule {
+      .entry  = contract_entry,
+      .extent = dispatch_extent::grid_2d,
+    },
+  };
+
+  template<scalar Element>
+  using ports = std::tuple<
+    port<Element, port_access::read>,
+    port<Element, port_access::read>,
+    port<Element, port_access::write>
+  >;
+
+  using splices = std::tuple<>;
+
+  std::tuple<> arguments {};
+};
+
+export constexpr
+auto
+contract() -> contract_stage
+{ return {}; }
+
+static_assert(
+  skeleton_push_of<contract_stage, float>.argument_offset() == 32UZ,
+  "contract inner extent starts after the three addresses, the columns and "
+  "the rows");
+static_assert(
+  std::ranges::equal(compile<float>(contract()), contract_float_words),
+  "fiat::contract compiles to the contract template words");
+
 } // namespace fiat

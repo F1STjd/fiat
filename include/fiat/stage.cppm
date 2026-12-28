@@ -200,6 +200,7 @@ export enum class skeleton_kind : std::uint8_t
   predicate,
   compact,
   stencil,
+  contract,
 };
 
 export constexpr
@@ -795,6 +796,13 @@ skeleton_words() -> std::span<const std::uint32_t>
       std::same_as<Element, float>,
       "fiat::stencil has a SPIR-V template for float only");
     return std::span<const std::uint32_t> {stencil_float_words};
+  }
+  else if constexpr (Skeleton == skeleton_kind::contract)
+  {
+    static_assert(
+      std::same_as<Element, float>,
+      "fiat::contract has a SPIR-V template for float only");
+    return std::span<const std::uint32_t> {contract_float_words};
   }
   else if constexpr (Skeleton == skeleton_kind::compact)
   {

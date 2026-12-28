@@ -520,6 +520,11 @@ inline constexpr auto stencil_float_words =
 #embed "stencil_float.spv"
   }));
 
+inline constexpr auto contract_float_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "contract_float.spv"
+  }));
+
 #if defined(__clang__)
   #pragma clang diagnostic pop
 #endif

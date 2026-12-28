@@ -131,6 +131,7 @@ endforeach()
 set(ELEMENT float)
 fiat_configure_element_tokens(float)
 fiat_add_template(stencil_float stencil)
+fiat_add_template(contract_float contract)
 
 foreach(ELEMENT IN ITEMS uint uint64)
   fiat_configure_element_tokens(${ELEMENT})
