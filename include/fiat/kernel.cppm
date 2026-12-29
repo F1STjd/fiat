@@ -1825,6 +1825,7 @@ static_assert(
 
 export inline constexpr std::string_view contract_entry {"fiat_contract"};
 export inline constexpr std::uint32_t    contract_tile {16U};
+export inline constexpr std::uint32_t    contract_output_tile {64U};
 
 export struct contract_stage
 {
