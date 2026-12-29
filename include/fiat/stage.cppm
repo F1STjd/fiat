@@ -950,11 +950,16 @@ constexpr
 auto
 stage_module(std::index_sequence<Positions...>) -> std::vector<std::uint32_t>
 {
-  using splices = typename Stage::splices;
+  using splices        = typename Stage::splices;
+  using traced_element = std::conditional_t<
+    Stage::skeleton == skeleton_kind::contract && sizeof...(Positions) != 0UZ,
+    float,
+    Element
+  >;
   [[maybe_unused]]
   const std::array<std::vector<instruction>, sizeof...(Positions)> traced {
     trace_splice<
-      Element,
+      traced_element,
       std::tuple_element_t<Positions, splices>,
       leading_slots<Stage> +
         first_slot<splices>(std::make_index_sequence<Positions> {}),
@@ -967,8 +972,31 @@ stage_module(std::index_sequence<Positions...>) -> std::vector<std::uint32_t>
       .instructions = traced[ Positions ],
     }...,
   };
-  return splice<Element>(
-    skeleton_words<Stage::skeleton, Element, Method, Scan>(), traces);
+  if constexpr (Stage::skeleton == skeleton_kind::contract)
+  {
+    const bool cooperative = std::same_as<typename Stage::input_type, float16>;
+    const bool epilogue    = sizeof...(Positions) != 0UZ;
+    const std::span<const std::uint32_t> words =
+      cooperative
+        ? (epilogue
+              ? std::span<const std::uint32_t> {contract_cooperative_epilogue_words}
+              : std::span<const std::uint32_t> {contract_cooperative_words})
+        : (epilogue ? std::span<const std::uint32_t> {contract_epilogue_words}
+                    : std::span<const std::uint32_t> {contract_float_words});
+    if constexpr (sizeof...(Positions) != 0UZ)
+    {
+      return splice<float>(words, traces);
+    }
+    else
+    {
+      return splice<Element>(words, traces);
+    }
+  }
+  else
+  {
+    return splice<Element>(
+      skeleton_words<Stage::skeleton, Element, Method, Scan>(), traces);
+  }
 }
 
 export template<

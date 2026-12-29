@@ -1,0 +1,344 @@
+; fiat contract template. @ELEMENT@ = float (CMake configure_file).
+; Assembled with spirv-as --target-env spv1.6, validated with spirv-val --target-env spv1.6.
+; Shared-memory tiled GEMM with a register tile. C = A * B, all row-major.
+; A is output_rows by inner_size, B is inner_size by output_columns, C is output_rows by output_columns.
+; One workgroup of 16 by 16 invocations computes a 64 by 64 tile of C.
+; Each invocation computes a 4 by 4 register tile.
+; LocalInvocationId.x selects the column block, LocalInvocationId.y the row block.
+; Push block: A address at byte 0, B address at byte 8, C address at byte 16,
+; output_columns at byte 24, output_rows at byte 28, inner_size at byte 32.
+; Epilogue argument words start at byte 36. %fiat_epilogue (float -> float) is the
+; traced epilogue, applied to each stored output element.
+               OpCapability Shader
+               OpCapability PhysicalStorageBufferAddresses
+               OpCapability Linkage
+               OpMemoryModel PhysicalStorageBuffer64 GLSL450
+               OpEntryPoint GLCompute %main "fiat_contract" %local_id %group_id %push %shared_left %shared_right
+               OpExecutionMode %main LocalSize 16 16 1
+               OpDecorate %fiat_epilogue LinkageAttributes "fiat_epilogue" Import
+               OpDecorate %local_id BuiltIn LocalInvocationId
+               OpDecorate %group_id BuiltIn WorkgroupId
+               OpDecorate %element_pointer ArrayStride 4
+               OpDecorate %argument_array ArrayStride 4
+               OpDecorate %push_type Block
+               OpMemberDecorate %push_type 0 Offset 0
+               OpMemberDecorate %push_type 1 Offset 8
+               OpMemberDecorate %push_type 2 Offset 16
+               OpMemberDecorate %push_type 3 Offset 24
+               OpMemberDecorate %push_type 4 Offset 28
+               OpMemberDecorate %push_type 5 Offset 32
+       %void = OpTypeVoid
+       %bool = OpTypeBool
+      %float = OpTypeFloat 32
+       %uint = OpTypeInt 32 0
+     %uint_3 = OpTypeVector %uint 3
+%element_pointer = OpTypePointer PhysicalStorageBuffer %float
+%argument_count = OpConstant %uint 24
+%argument_array = OpTypeArray %uint %argument_count
+  %push_type = OpTypeStruct %element_pointer %element_pointer %element_pointer %uint %uint %argument_array
+%push_pointer = OpTypePointer PushConstant %push_type
+%push_element_pointer = OpTypePointer PushConstant %element_pointer
+%push_uint_pointer = OpTypePointer PushConstant %uint
+%input_uint_3_pointer = OpTypePointer Input %uint_3
+%input_uint_pointer = OpTypePointer Input %uint
+%function_float_pointer = OpTypePointer Function %float
+%main_type = OpTypeFunction %void
+   %tile = OpConstant %uint 16
+  %block = OpConstant %uint 64
+  %register_tile = OpConstant %uint 4
+  %thread_count = OpConstant %uint 256
+  %left_elements = OpConstant %uint 1024
+  %right_elements = OpConstant %uint 1024
+  %accumulator_count = OpConstant %uint 16
+       %zero = OpConstant %uint 0
+        %one = OpConstant %uint 1
+        %two = OpConstant %uint 2
+      %three = OpConstant %uint 3
+       %four = OpConstant %uint 4
+       %five = OpConstant %uint 5
+  %float_zero = OpConstant %float 0
+     %workgroup = OpConstant %uint 2
+%semantics_workgroup = OpConstant %uint 264
+%shared_left_array = OpTypeArray %float %left_elements
+%shared_right_array = OpTypeArray %float %right_elements
+%shared_left_pointer = OpTypePointer Workgroup %shared_left_array
+%shared_right_pointer = OpTypePointer Workgroup %shared_right_array
+%shared_element_pointer = OpTypePointer Workgroup %float
+%accumulator_array = OpTypeArray %float %accumulator_count
+%register_array = OpTypeArray %float %register_tile
+%accumulator_pointer = OpTypePointer Function %accumulator_array
+%register_pointer = OpTypePointer Function %register_array
+   %local_id = OpVariable %input_uint_3_pointer Input
+   %group_id = OpVariable %input_uint_3_pointer Input
+       %push = OpVariable %push_pointer PushConstant
+%shared_left = OpVariable %shared_left_pointer Workgroup
+%shared_right = OpVariable %shared_right_pointer Workgroup
+%operation_type = OpTypeFunction %float %float
+%fiat_epilogue = OpFunction %float None %operation_type
+%epilogue_parameter = OpFunctionParameter %float
+               OpFunctionEnd
+       %main = OpFunction %void None %main_type
+      %entry = OpLabel
+%accumulator = OpVariable %accumulator_pointer Function
+     %left_registers = OpVariable %register_pointer Function
+    %right_registers = OpVariable %register_pointer Function
+%local_x_pointer = OpAccessChain %input_uint_pointer %local_id %zero
+    %local_x = OpLoad %uint %local_x_pointer
+%local_y_pointer = OpAccessChain %input_uint_pointer %local_id %one
+    %local_y = OpLoad %uint %local_y_pointer
+%group_x_pointer = OpAccessChain %input_uint_pointer %group_id %zero
+    %group_x = OpLoad %uint %group_x_pointer
+%group_y_pointer = OpAccessChain %input_uint_pointer %group_id %one
+    %group_y = OpLoad %uint %group_y_pointer
+%columns_pointer = OpAccessChain %push_uint_pointer %push %three
+  %output_columns = OpLoad %uint %columns_pointer
+   %rows_pointer = OpAccessChain %push_uint_pointer %push %four
+     %output_rows = OpLoad %uint %rows_pointer
+  %inner_pointer = OpAccessChain %push_uint_pointer %push %five %zero
+    %inner_size = OpLoad %uint %inner_pointer
+%left_member = OpAccessChain %push_element_pointer %push %zero
+       %left = OpLoad %element_pointer %left_member
+%right_member = OpAccessChain %push_element_pointer %push %one
+      %right = OpLoad %element_pointer %right_member
+%output_member = OpAccessChain %push_element_pointer %push %two
+     %output = OpLoad %element_pointer %output_member
+%block_row_base = OpIMul %uint %group_y %block
+%block_column_base = OpIMul %uint %group_x %block
+%thread_row_base = OpIMul %uint %local_y %register_tile
+%thread_column_base = OpIMul %uint %local_x %register_tile
+%local_linear_row = OpIMul %uint %local_y %tile
+%local_index = OpIAdd %uint %local_linear_row %local_x
+               OpBranch %clear_header
+%clear_header = OpLabel
+  %clear_index = OpPhi %uint %zero %entry %clear_next %clear_continue
+   %clear_more = OpULessThan %bool %clear_index %accumulator_count
+               OpLoopMerge %clear_exit %clear_continue None
+               OpBranchConditional %clear_more %clear_body %clear_exit
+ %clear_body = OpLabel
+%clear_slot = OpAccessChain %function_float_pointer %accumulator %clear_index
+               OpStore %clear_slot %float_zero
+               OpBranch %clear_continue
+%clear_continue = OpLabel
+ %clear_next = OpIAdd %uint %clear_index %one
+               OpBranch %clear_header
+ %clear_exit = OpLabel
+               OpBranch %tile_header
+%tile_header = OpLabel
+     %k_base = OpPhi %uint %zero %clear_exit %k_base_next %tile_continue
+   %tile_more = OpULessThan %bool %k_base %inner_size
+               OpLoopMerge %tile_exit %tile_continue None
+               OpBranchConditional %tile_more %tile_body %tile_exit
+  %tile_body = OpLabel
+               OpBranch %left_load_header
+%left_load_header = OpLabel
+  %left_pass = OpPhi %uint %zero %tile_body %left_pass_next %left_load_continue
+  %left_more = OpULessThan %bool %left_pass %register_tile
+               OpLoopMerge %left_load_exit %left_load_continue None
+               OpBranchConditional %left_more %left_load_body %left_load_exit
+%left_load_body = OpLabel
+%left_pass_offset = OpIMul %uint %left_pass %thread_count
+%left_load_index = OpIAdd %uint %local_index %left_pass_offset
+%left_load_row = OpUDiv %uint %left_load_index %tile
+%left_load_inner = OpUMod %uint %left_load_index %tile
+%left_row = OpIAdd %uint %block_row_base %left_load_row
+%left_inner = OpIAdd %uint %k_base %left_load_inner
+%left_row_inside = OpULessThan %bool %left_row %output_rows
+%left_inner_inside = OpULessThan %bool %left_inner %inner_size
+%left_inside = OpLogicalAnd %bool %left_row_inside %left_inner_inside
+               OpSelectionMerge %left_loaded None
+               OpBranchConditional %left_inside %left_load %left_zero
+  %left_load = OpLabel
+%left_row_start = OpIMul %uint %left_row %inner_size
+%left_global_index = OpIAdd %uint %left_row_start %left_inner
+%left_element = OpPtrAccessChain %element_pointer %left %left_global_index
+%left_value = OpLoad %float %left_element Aligned 4
+               OpBranch %left_loaded
+  %left_zero = OpLabel
+               OpBranch %left_loaded
+%left_loaded = OpLabel
+%left_stored = OpPhi %float %left_value %left_load %float_zero %left_zero
+%left_shared_index = OpIMul %uint %left_load_row %tile
+%left_shared_slot_index = OpIAdd %uint %left_shared_index %left_load_inner
+%left_slot = OpAccessChain %shared_element_pointer %shared_left %left_shared_slot_index
+               OpStore %left_slot %left_stored
+               OpBranch %left_load_continue
+%left_load_continue = OpLabel
+%left_pass_next = OpIAdd %uint %left_pass %one
+               OpBranch %left_load_header
+%left_load_exit = OpLabel
+               OpBranch %right_load_header
+%right_load_header = OpLabel
+ %right_pass = OpPhi %uint %zero %left_load_exit %right_pass_next %right_load_continue
+ %right_more = OpULessThan %bool %right_pass %register_tile
+               OpLoopMerge %right_load_exit %right_load_continue None
+               OpBranchConditional %right_more %right_load_body %right_load_exit
+%right_load_body = OpLabel
+%right_pass_offset = OpIMul %uint %right_pass %thread_count
+%right_load_index = OpIAdd %uint %local_index %right_pass_offset
+%right_load_inner = OpUDiv %uint %right_load_index %block
+%right_load_column = OpUMod %uint %right_load_index %block
+%right_inner = OpIAdd %uint %k_base %right_load_inner
+%right_column = OpIAdd %uint %block_column_base %right_load_column
+%right_inner_inside = OpULessThan %bool %right_inner %inner_size
+%right_column_inside = OpULessThan %bool %right_column %output_columns
+%right_inside = OpLogicalAnd %bool %right_inner_inside %right_column_inside
+               OpSelectionMerge %right_loaded None
+               OpBranchConditional %right_inside %right_load %right_zero
+ %right_load = OpLabel
+%right_row_start = OpIMul %uint %right_inner %output_columns
+%right_global_index = OpIAdd %uint %right_row_start %right_column
+%right_element = OpPtrAccessChain %element_pointer %right %right_global_index
+%right_value = OpLoad %float %right_element Aligned 4
+               OpBranch %right_loaded
+ %right_zero = OpLabel
+               OpBranch %right_loaded
+%right_loaded = OpLabel
+%right_stored = OpPhi %float %right_value %right_load %float_zero %right_zero
+%right_shared_index = OpIMul %uint %right_load_inner %block
+%right_shared_slot_index = OpIAdd %uint %right_shared_index %right_load_column
+%right_slot = OpAccessChain %shared_element_pointer %shared_right %right_shared_slot_index
+               OpStore %right_slot %right_stored
+               OpBranch %right_load_continue
+%right_load_continue = OpLabel
+%right_pass_next = OpIAdd %uint %right_pass %one
+               OpBranch %right_load_header
+%right_load_exit = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+               OpBranch %inner_header
+%inner_header = OpLabel
+         %kk = OpPhi %uint %zero %right_load_exit %kk_next %inner_continue
+  %inner_more = OpULessThan %bool %kk %tile
+               OpLoopMerge %inner_exit %inner_continue None
+               OpBranchConditional %inner_more %inner_body %inner_exit
+ %inner_body = OpLabel
+               OpBranch %left_register_header
+%left_register_header = OpLabel
+    %left_i = OpPhi %uint %zero %inner_body %left_i_next %left_register_continue
+    %left_i_more = OpULessThan %bool %left_i %register_tile
+               OpLoopMerge %left_register_exit %left_register_continue None
+               OpBranchConditional %left_i_more %left_register_body %left_register_exit
+%left_register_body = OpLabel
+%left_register_row = OpIAdd %uint %thread_row_base %left_i
+%left_register_row_start = OpIMul %uint %left_register_row %tile
+%left_register_index = OpIAdd %uint %left_register_row_start %kk
+%left_register_slot = OpAccessChain %shared_element_pointer %shared_left %left_register_index
+%left_register_value = OpLoad %float %left_register_slot
+%left_register_destination = OpAccessChain %function_float_pointer %left_registers %left_i
+               OpStore %left_register_destination %left_register_value
+               OpBranch %left_register_continue
+%left_register_continue = OpLabel
+  %left_i_next = OpIAdd %uint %left_i %one
+               OpBranch %left_register_header
+%left_register_exit = OpLabel
+               OpBranch %right_register_header
+%right_register_header = OpLabel
+   %right_j = OpPhi %uint %zero %left_register_exit %right_j_next %right_register_continue
+   %right_j_more = OpULessThan %bool %right_j %register_tile
+               OpLoopMerge %right_register_exit %right_register_continue None
+               OpBranchConditional %right_j_more %right_register_body %right_register_exit
+%right_register_body = OpLabel
+%right_register_column = OpIAdd %uint %thread_column_base %right_j
+%right_register_row_start = OpIMul %uint %kk %block
+%right_register_index = OpIAdd %uint %right_register_row_start %right_register_column
+%right_register_slot = OpAccessChain %shared_element_pointer %shared_right %right_register_index
+%right_register_value = OpLoad %float %right_register_slot
+%right_register_destination = OpAccessChain %function_float_pointer %right_registers %right_j
+               OpStore %right_register_destination %right_register_value
+               OpBranch %right_register_continue
+%right_register_continue = OpLabel
+ %right_j_next = OpIAdd %uint %right_j %one
+               OpBranch %right_register_header
+%right_register_exit = OpLabel
+               OpBranch %product_row_header
+%product_row_header = OpLabel
+  %product_i = OpPhi %uint %zero %right_register_exit %product_i_next %product_row_continue
+  %product_i_more = OpULessThan %bool %product_i %register_tile
+               OpLoopMerge %product_row_exit %product_row_continue None
+               OpBranchConditional %product_i_more %product_row_body %product_row_exit
+%product_row_body = OpLabel
+%product_left_slot = OpAccessChain %function_float_pointer %left_registers %product_i
+%product_left = OpLoad %float %product_left_slot
+               OpBranch %product_column_header
+%product_column_header = OpLabel
+  %product_j = OpPhi %uint %zero %product_row_body %product_j_next %product_column_continue
+  %product_j_more = OpULessThan %bool %product_j %register_tile
+               OpLoopMerge %product_column_exit %product_column_continue None
+               OpBranchConditional %product_j_more %product_column_body %product_column_exit
+%product_column_body = OpLabel
+%product_right_slot = OpAccessChain %function_float_pointer %right_registers %product_j
+%product_right = OpLoad %float %product_right_slot
+%product = OpFMul %float %product_left %product_right
+%product_row_offset = OpIMul %uint %product_i %register_tile
+%product_index = OpIAdd %uint %product_row_offset %product_j
+%product_slot = OpAccessChain %function_float_pointer %accumulator %product_index
+%product_sum = OpLoad %float %product_slot
+%product_next_sum = OpFAdd %float %product_sum %product
+               OpStore %product_slot %product_next_sum
+               OpBranch %product_column_continue
+%product_column_continue = OpLabel
+%product_j_next = OpIAdd %uint %product_j %one
+               OpBranch %product_column_header
+%product_column_exit = OpLabel
+               OpBranch %product_row_continue
+%product_row_continue = OpLabel
+%product_i_next = OpIAdd %uint %product_i %one
+               OpBranch %product_row_header
+%product_row_exit = OpLabel
+               OpBranch %inner_continue
+%inner_continue = OpLabel
+    %kk_next = OpIAdd %uint %kk %one
+               OpBranch %inner_header
+ %inner_exit = OpLabel
+               OpControlBarrier %workgroup %workgroup %semantics_workgroup
+               OpBranch %tile_continue
+%tile_continue = OpLabel
+%k_base_next = OpIAdd %uint %k_base %tile
+               OpBranch %tile_header
+  %tile_exit = OpLabel
+               OpBranch %store_row_header
+%store_row_header = OpLabel
+    %store_i = OpPhi %uint %zero %tile_exit %store_i_next %store_row_continue
+    %store_i_more = OpULessThan %bool %store_i %register_tile
+               OpLoopMerge %store_row_exit %store_row_continue None
+               OpBranchConditional %store_i_more %store_row_body %store_row_exit
+%store_row_body = OpLabel
+%store_row_offset = OpIAdd %uint %thread_row_base %store_i
+       %row = OpIAdd %uint %block_row_base %store_row_offset
+  %row_inside = OpULessThan %bool %row %output_rows
+               OpBranch %store_column_header
+%store_column_header = OpLabel
+    %store_j = OpPhi %uint %zero %store_row_body %store_j_next %store_column_continue
+    %store_j_more = OpULessThan %bool %store_j %register_tile
+               OpLoopMerge %store_column_exit %store_column_continue None
+               OpBranchConditional %store_j_more %store_column_body %store_column_exit
+%store_column_body = OpLabel
+%store_column_offset = OpIAdd %uint %thread_column_base %store_j
+     %column = OpIAdd %uint %block_column_base %store_column_offset
+%column_inside = OpULessThan %bool %column %output_columns
+     %inside = OpLogicalAnd %bool %row_inside %column_inside
+               OpSelectionMerge %store_done None
+               OpBranchConditional %inside %store %store_done
+      %store = OpLabel
+%store_value_row = OpIMul %uint %store_i %register_tile
+%store_value_index = OpIAdd %uint %store_value_row %store_j
+%store_value_slot = OpAccessChain %function_float_pointer %accumulator %store_value_index
+%store_value = OpLoad %float %store_value_slot
+%store_epilogue = OpFunctionCall %float %fiat_epilogue %store_value
+%output_row_start = OpIMul %uint %row %output_columns
+%output_index = OpIAdd %uint %output_row_start %column
+%output_element = OpPtrAccessChain %element_pointer %output %output_index
+               OpStore %output_element %store_epilogue Aligned 4
+               OpBranch %store_done
+ %store_done = OpLabel
+               OpBranch %store_column_continue
+%store_column_continue = OpLabel
+%store_j_next = OpIAdd %uint %store_j %one
+               OpBranch %store_column_header
+%store_column_exit = OpLabel
+               OpBranch %store_row_continue
+%store_row_continue = OpLabel
+%store_i_next = OpIAdd %uint %store_i %one
+               OpBranch %store_row_header
+%store_row_exit = OpLabel
+               OpReturn
+               OpFunctionEnd

@@ -530,6 +530,16 @@ inline constexpr auto contract_cooperative_words =
 #embed "contract_cooperative.spv"
   }));
 
+inline constexpr auto contract_epilogue_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "contract_epilogue.spv"
+  }));
+
+inline constexpr auto contract_cooperative_epilogue_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "contract_cooperative_epilogue.spv"
+  }));
+
 #if defined(__clang__)
   #pragma clang diagnostic pop
 #endif

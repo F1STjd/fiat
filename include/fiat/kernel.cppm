@@ -1830,7 +1830,11 @@ export inline constexpr std::uint32_t    contract_tile_rows_constant_id {10U};
 export inline constexpr std::uint32_t contract_tile_columns_constant_id {11U};
 export inline constexpr std::uint32_t contract_tile_inner_constant_id {12U};
 
-export template<scalar Input = float, scalar Output = float>
+export template<
+  scalar Input   = float,
+  scalar Output  = float,
+  class Epilogue = identity
+>
 struct contract_stage
 {
   static_assert(
@@ -1868,9 +1872,24 @@ struct contract_stage
     >
   >;
 
-  using splices = std::tuple<>;
+  using input_type  = Input;
+  using output_type = Output;
 
-  std::tuple<> arguments {};
+  using splices = std::conditional_t<
+    std::same_as<Epilogue, identity>,
+    std::tuple<>,
+    std::tuple<splice_operation<splice_point::epilogue, Epilogue>>
+  >;
+
+  using leading_arguments = std::conditional_t<
+    std::same_as<Epilogue, identity>,
+    std::tuple<>,
+    std::tuple<std::uint32_t>
+  >;
+
+  decltype(std::tuple_cat(
+    std::declval<leading_arguments>(),
+    std::declval<typename arguments_of<Epilogue>::type>())) arguments {};
 };
 
 export
@@ -1878,6 +1897,40 @@ template<scalar Input = float, scalar Output = float>
 constexpr auto
 contract() -> contract_stage<Input, Output>
 { return {}; }
+
+export
+template<scalar Input, scalar Output, class Epilogue, class... Next>
+constexpr auto
+operator |(
+  contract_stage<Input, Output, Epilogue> left,
+  transform_stage<chain<Next...>>         right)
+  -> contract_stage<
+    Input,
+    Output,
+    typename extended_epilogue<Epilogue, Next...>::type
+  >
+{
+  using fused_stage = contract_stage<
+    Input,
+    Output,
+    typename extended_epilogue<Epilogue, Next...>::type
+  >;
+  static_assert(
+    argument_words<decltype(fused_stage::arguments)> <= 24UZ,
+    "a fiat::contract epilogue takes at most 23 argument words after the inner "
+    "extent");
+  if constexpr (std::same_as<Epilogue, identity>)
+  {
+    return {
+      .arguments = std::tuple_cat(
+        std::tuple<std::uint32_t> {0U}, left.arguments, right.arguments),
+    };
+  }
+  else
+  {
+    return {.arguments = std::tuple_cat(left.arguments, right.arguments)};
+  }
+}
 
 static_assert(
   skeleton_push_of<contract_stage<>, float>.argument_offset() == 32UZ,
