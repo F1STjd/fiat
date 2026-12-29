@@ -132,6 +132,7 @@ set(ELEMENT float)
 fiat_configure_element_tokens(float)
 fiat_add_template(stencil_float stencil)
 fiat_add_template(contract_float contract)
+fiat_add_template(contract_cooperative contract_cooperative)
 
 foreach(ELEMENT IN ITEMS uint uint64)
   fiat_configure_element_tokens(${ELEMENT})

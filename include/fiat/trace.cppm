@@ -5,8 +5,15 @@ import std;
 namespace fiat
 {
 
+#if defined(__STD_FLOAT16_T__)
+export using float16 = std::float16_t;
+#else
+export using float16 = _Float16;
+#endif
+
 export template<class Type>
 concept scalar =
+  std::same_as<Type, float16> ||
   std::same_as<Type, float> ||
   std::same_as<Type, std::int32_t> ||
   std::same_as<Type, std::uint32_t> ||
@@ -21,6 +28,7 @@ concept unsigned_scalar =
 export enum class scalar_kind : std::uint8_t
 {
   float32,
+  float16,
   int32,
   uint32,
   float64,
@@ -51,6 +59,16 @@ properties_of(scalar_kind kind) noexcept -> scalar_properties
       .template_name  = "float",
       .bits           = 32U,
       .bytes          = 4UZ,
+      .words          = 1UZ,
+      .floating       = true,
+      .signed_integer = false,
+    },
+    scalar_properties {
+      .kind           = scalar_kind::float16,
+      .name           = "float16",
+      .template_name  = "float16",
+      .bits           = 16U,
+      .bytes          = 2UZ,
       .words          = 1UZ,
       .floating       = true,
       .signed_integer = false,
@@ -112,6 +130,7 @@ properties_of(scalar_kind kind) noexcept -> scalar_properties
 export template<scalar Type>
 inline constexpr scalar_kind kind_of =
   std::same_as<Type, float>           ? scalar_kind::float32
+  : std::same_as<Type, float16>       ? scalar_kind::float16
   : std::same_as<Type, std::int32_t>  ? scalar_kind::int32
   : std::same_as<Type, std::uint32_t> ? scalar_kind::uint32
   : std::same_as<Type, double>        ? scalar_kind::float64

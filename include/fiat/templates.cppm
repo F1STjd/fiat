@@ -525,6 +525,11 @@ inline constexpr auto contract_float_words =
 #embed "contract_float.spv"
   }));
 
+inline constexpr auto contract_cooperative_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "contract_cooperative.spv"
+  }));
+
 #if defined(__clang__)
   #pragma clang diagnostic pop
 #endif

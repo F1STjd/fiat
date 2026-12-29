@@ -568,6 +568,9 @@ consteval
 auto
 skeleton_words() -> std::span<const std::uint32_t>
 {
+  static_assert(
+    !std::same_as<Element, float16> || Skeleton == skeleton_kind::contract,
+    "fiat float16 is an element of fiat::contract only");
   if constexpr (Method == collective_method::subgroup)
   {
     if constexpr (Skeleton == skeleton_kind::reduce)
@@ -799,10 +802,17 @@ skeleton_words() -> std::span<const std::uint32_t>
   }
   else if constexpr (Skeleton == skeleton_kind::contract)
   {
-    static_assert(
-      std::same_as<Element, float>,
-      "fiat::contract has a SPIR-V template for float only");
-    return std::span<const std::uint32_t> {contract_float_words};
+    if constexpr (std::same_as<Element, float16>)
+    {
+      return std::span<const std::uint32_t> {contract_cooperative_words};
+    }
+    else
+    {
+      static_assert(
+        std::same_as<Element, float>,
+        "fiat::contract has a SPIR-V template for float only");
+      return std::span<const std::uint32_t> {contract_float_words};
+    }
   }
   else if constexpr (Skeleton == skeleton_kind::compact)
   {

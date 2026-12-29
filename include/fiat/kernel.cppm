@@ -1826,9 +1826,19 @@ static_assert(
 export inline constexpr std::string_view contract_entry {"fiat_contract"};
 export inline constexpr std::uint32_t    contract_tile {16U};
 export inline constexpr std::uint32_t    contract_output_tile {64U};
+export inline constexpr std::uint32_t    contract_tile_rows_constant_id {10U};
+export inline constexpr std::uint32_t contract_tile_columns_constant_id {11U};
+export inline constexpr std::uint32_t contract_tile_inner_constant_id {12U};
 
-export struct contract_stage
+export template<scalar Input = float, scalar Output = float>
+struct contract_stage
 {
+  static_assert(
+    (std::same_as<Input, float> && std::same_as<Output, float>) ||
+      (std::same_as<Input, float16> && std::same_as<Output, float>),
+    "fiat::contract takes float inputs with a float output, or float16 "
+    "inputs with a float output");
+
   static constexpr stage_class    kind {stage_class::contraction};
   static constexpr skeleton_kind  skeleton {skeleton_kind::contract};
   static constexpr stage_schedule schedule {
@@ -1844,9 +1854,18 @@ export struct contract_stage
 
   template<scalar Element>
   using ports = std::tuple<
-    port<Element, port_access::read>,
-    port<Element, port_access::read>,
-    port<Element, port_access::write>
+    port<
+      std::conditional_t<std::same_as<Input, float>, Element, Input>,
+      port_access::read
+    >,
+    port<
+      std::conditional_t<std::same_as<Input, float>, Element, Input>,
+      port_access::read
+    >,
+    port<
+      std::conditional_t<std::same_as<Input, float>, Element, Output>,
+      port_access::write
+    >
   >;
 
   using splices = std::tuple<>;
@@ -1854,17 +1873,23 @@ export struct contract_stage
   std::tuple<> arguments {};
 };
 
-export constexpr
-auto
-contract() -> contract_stage
+export
+template<scalar Input = float, scalar Output = float>
+constexpr auto
+contract() -> contract_stage<Input, Output>
 { return {}; }
 
 static_assert(
-  skeleton_push_of<contract_stage, float>.argument_offset() == 32UZ,
+  skeleton_push_of<contract_stage<>, float>.argument_offset() == 32UZ,
   "contract inner extent starts after the three addresses, the columns and "
   "the rows");
 static_assert(
   std::ranges::equal(compile<float>(contract()), contract_float_words),
   "fiat::contract compiles to the contract template words");
+static_assert(
+  std::ranges::equal(
+    compile<float16>(contract<float16>()), contract_cooperative_words),
+  "fiat::contract with float16 inputs compiles to the cooperative-matrix "
+  "contract template words");
 
 } // namespace fiat
