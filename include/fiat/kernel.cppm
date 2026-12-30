@@ -452,6 +452,22 @@ struct histogram_stage
   typename arguments_of<Key>::type arguments {};
 };
 
+export template<class Key, class... Arguments>
+struct bound_key : Key
+{
+  using argument_tuple = std::tuple<Arguments...>;
+
+  template<unsigned_scalar Element, class... Values>
+    requires (
+      (std::same_as<Values, value<Arguments>> && ...) &&
+      traceable_key_call<Key, Element, Arguments...>)
+  constexpr
+  auto
+  operator ()(const value<Element>& operand, const Values&... arguments) const
+    -> value<std::uint32_t>
+  { return Key {}(operand, arguments...); }
+};
+
 export
 template<
   std::uint32_t  Buckets,
@@ -460,7 +476,8 @@ template<
   class... Arguments
 >
 constexpr auto
-histogram(Key, Arguments... arguments) -> histogram_stage<Buckets, Mode, Key>
+histogram(Key, Arguments... arguments)
+  -> histogram_stage<Buckets, Mode, bound_key<Key, Arguments...>>
 {
   static_assert(
     std::is_empty_v<Key> && std::default_initializable<Key>,
@@ -473,7 +490,10 @@ histogram(Key, Arguments... arguments) -> histogram_stage<Buckets, Mode, Key>
     argument_words<std::tuple<Arguments...>> <= argument_capacity,
     "fiat::histogram takes at most 26 runtime argument words");
   static_assert(
-    std::same_as<std::tuple<Arguments...>, typename arguments_of<Key>::type>,
+    std::same_as<
+      std::tuple<Arguments...>,
+      typename arguments_of<bound_key<Key, Arguments...>>::type
+    >,
     "fiat::histogram arguments must match the key");
   if constexpr (requires { Key::bits; })
   {
@@ -483,7 +503,8 @@ histogram(Key, Arguments... arguments) -> histogram_stage<Buckets, Mode, Key>
       "fiat::histogram buckets must equal 1U << bits");
   }
   static_assert(
-    traceable_key<Key, std::uint32_t> || traceable_key<Key, std::uint64_t>,
+    traceable_key<bound_key<Key, Arguments...>, std::uint32_t> ||
+      traceable_key<bound_key<Key, Arguments...>, std::uint64_t>,
     "fiat::histogram key must return value<std::uint32_t> on std::uint32_t or "
     "std::uint64_t");
   return {.arguments = {arguments...}};
@@ -497,8 +518,11 @@ template<
 >
   requires requires { std::remove_cvref_t<Key>::bits; }
 constexpr auto
-histogram(Key key, Arguments... arguments)
-  -> histogram_stage<(1U << std::remove_cvref_t<Key>::bits), Mode, Key>
+histogram(Key key, Arguments... arguments) -> histogram_stage<
+  (1U << std::remove_cvref_t<Key>::bits),
+  Mode,
+  bound_key<Key, Arguments...>
+>
 {
   return histogram<(1U << std::remove_cvref_t<Key>::bits), Mode>(
     key, arguments...);
@@ -565,8 +589,12 @@ template<
   class... Arguments
 >
 constexpr auto
-tile_histogram(Key, Arguments... arguments)
-  -> tile_histogram_stage<Buckets, Key, device_chosen_t, Items>
+tile_histogram(Key, Arguments... arguments) -> tile_histogram_stage<
+  Buckets,
+  bound_key<Key, Arguments...>,
+  device_chosen_t,
+  Items
+>
 {
   static_assert(
     std::is_empty_v<Key> && std::default_initializable<Key>,
@@ -579,7 +607,10 @@ tile_histogram(Key, Arguments... arguments)
     argument_words<std::tuple<Arguments...>> <= argument_capacity,
     "fiat::tile_histogram takes at most 26 runtime argument words");
   static_assert(
-    std::same_as<std::tuple<Arguments...>, typename arguments_of<Key>::type>,
+    std::same_as<
+      std::tuple<Arguments...>,
+      typename arguments_of<bound_key<Key, Arguments...>>::type
+    >,
     "fiat::tile_histogram arguments must match the key");
   if constexpr (requires { Key::bits; })
   {
@@ -592,7 +623,8 @@ tile_histogram(Key, Arguments... arguments)
       "fiat::tile_histogram buckets must equal 1U << bits");
   }
   static_assert(
-    traceable_key<Key, std::uint32_t> || traceable_key<Key, std::uint64_t>,
+    traceable_key<bound_key<Key, Arguments...>, std::uint32_t> ||
+      traceable_key<bound_key<Key, Arguments...>, std::uint64_t>,
     "fiat::tile_histogram key must return value<std::uint32_t> on "
     "std::uint32_t or std::uint64_t");
   return {.arguments = {arguments...}};
@@ -614,7 +646,7 @@ template<class Key, class... Arguments>
 constexpr auto
 tile_histogram(Key key, Arguments... arguments) -> tile_histogram_stage<
   (1U << std::remove_cvref_t<Key>::bits),
-  Key,
+  bound_key<Key, Arguments...>,
   device_chosen_t,
   default_items_per_invocation
 >
@@ -676,8 +708,13 @@ template<
   class... Arguments
 >
 constexpr auto
-stable_scatter(Key, Arguments... arguments)
-  -> stable_scatter_stage<Buckets, Companions, Key, device_chosen_t, Items>
+stable_scatter(Key, Arguments... arguments) -> stable_scatter_stage<
+  Buckets,
+  Companions,
+  bound_key<Key, Arguments...>,
+  device_chosen_t,
+  Items
+>
 {
   static_assert(
     std::is_empty_v<Key> && std::default_initializable<Key>,
@@ -690,7 +727,10 @@ stable_scatter(Key, Arguments... arguments)
     argument_words<std::tuple<Arguments...>> <= stable_scatter_argument_capacity,
     "fiat::stable_scatter takes at most 20 runtime argument words");
   static_assert(
-    std::same_as<std::tuple<Arguments...>, typename arguments_of<Key>::type>,
+    std::same_as<
+      std::tuple<Arguments...>,
+      typename arguments_of<bound_key<Key, Arguments...>>::type
+    >,
     "fiat::stable_scatter arguments must match the key");
   if constexpr (requires { Key::bits; })
   {
@@ -703,7 +743,8 @@ stable_scatter(Key, Arguments... arguments)
       "fiat::stable_scatter buckets must equal 1U << bits");
   }
   static_assert(
-    traceable_key<Key, std::uint32_t> || traceable_key<Key, std::uint64_t>,
+    traceable_key<bound_key<Key, Arguments...>, std::uint32_t> ||
+      traceable_key<bound_key<Key, Arguments...>, std::uint64_t>,
     "fiat::stable_scatter key must return value<std::uint32_t> on "
     "std::uint32_t or std::uint64_t");
   return {.arguments = {arguments...}};
