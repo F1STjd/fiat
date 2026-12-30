@@ -352,14 +352,14 @@ analyze_dependencies(
                   (first.initially_available &&
                     source < target &&
                     (writes(first.access) || writes(second.access))));
-              const bool physical_write_after_read =
+              const bool physical_alias =
                 source < target &&
                 first.identity != second.identity &&
                 first.allocation_identity == second.allocation_identity &&
                 first.region == second.region &&
-                reads(first.access) &&
-                writes(second.access);
-              return logical_dependency || physical_write_after_read;
+                (writes(second.access) ||
+                  (writes(first.access) && reads(second.access)));
+              return logical_dependency || physical_alias;
             });
         });
     }
@@ -583,7 +583,7 @@ analyze(const std::tuple<Nodes...>& all_nodes)
   std::array<std::size_t, 4UZ> explicit_bytes {};
   for (const auto position : std::views::indices(port_count))
   {
-    const auto& port = ports[ position ];
+    const graph_port& port = ports[ position ];
     if (!bound(port)) { continue; }
     const auto prior_ports = std::span {ports}.first(position);
     if (port.size != 0U && port.bytes != port.size * port.element_bytes)
@@ -597,6 +597,15 @@ analyze(const std::tuple<Nodes...>& all_nodes)
         }))
     {
       graph_error("graph ports of one logical buffer differ in bytes");
+    }
+    if (std::ranges::any_of(prior_ports, [ & ](graph_port prior) -> bool {
+          return bound(prior) &&
+                 prior.identity == port.identity &&
+                 prior.initially_available != port.initially_available;
+        }))
+    {
+      graph_error(
+        "graph ports of one logical buffer differ in initially_available");
     }
     if (port.region != graph_buffer_region::external && port.initially_available)
     {
@@ -626,7 +635,7 @@ analyze(const std::tuple<Nodes...>& all_nodes)
       const auto allocation_bytes = std::ranges::max(
         matching_ports | std::views::transform(&graph_port::bytes));
       const auto alignment = std::max(
-        1UZ,
+        16UZ,
         std::ranges::max(
           matching_ports | std::views::transform(&graph_port::element_bytes)));
       const auto padded =
@@ -636,6 +645,12 @@ analyze(const std::tuple<Nodes...>& all_nodes)
       explicit_bytes[ region ] =
         std::saturating_add(aligned_offset, allocation_bytes);
     }
+  }
+
+  for (auto& bytes : explicit_bytes)
+  {
+    const auto padded = std::saturating_add(bytes, 15UZ);
+    bytes             = padded - padded % 16UZ;
   }
 
   std::array<std::array<std::size_t, 4UZ>, node_count> level_bytes {};
@@ -651,7 +666,8 @@ analyze(const std::tuple<Nodes...>& all_nodes)
     };
     for (const auto region : std::views::indices(4UZ))
     {
-      level_bytes[ level ][ region ] += regions[ region ];
+      const auto padded = std::saturating_add(regions[ region ], 15UZ);
+      level_bytes[ level ][ region ] += padded - padded % 16UZ;
     }
   }
 

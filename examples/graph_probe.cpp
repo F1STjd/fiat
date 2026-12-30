@@ -156,7 +156,7 @@ constexpr auto graph_one = fiat::make_graph(
     fiat::reduce(fiat::plus {}, 0.0F), float_intermediate, float_reduction));
 static_assert(graph_one.analysis.dispatch_count == 2UZ);
 static_assert(graph_one.analysis.barrier_count == 1UZ);
-static_assert(graph_one.analysis.requirements.scratch_bytes == 4'104UZ);
+static_assert(graph_one.analysis.requirements.scratch_bytes == 4'112UZ);
 static_assert(!graph_one.analysis.final_allocation.has_value());
 
 constexpr auto graph_two = fiat::make_graph(
@@ -355,7 +355,7 @@ static_assert(
     .region   = fiat::graph_buffer_region::external,
   });
 static_assert(
-  graph_five_radix.analysis.requirements.ping_pong_bytes == 1'048'644UZ);
+  graph_five_radix.analysis.requirements.ping_pong_bytes == 1'048'656UZ);
 
 constexpr auto radix_companion_pass = [](std::uint32_t pass) -> auto {
   const std::size_t                       stride {4UZ};
@@ -431,7 +431,7 @@ constexpr auto radix_companion_pass = [](std::uint32_t pass) -> auto {
 };
 
 constexpr auto graph_six = fiat::repeat<4UZ>(radix_companion_pass);
-static_assert(graph_six.analysis.requirements.ping_pong_bytes == 2'097'288UZ);
+static_assert(graph_six.analysis.requirements.ping_pong_bytes == 2'097'312UZ);
 static_assert(
   graph_six.analysis.final_allocation ==
   fiat::graph_allocation {
