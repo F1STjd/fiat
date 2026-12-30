@@ -11,7 +11,7 @@
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
 @IF_FLOAT64@               OpCapability Float64
-               OpCapability Int64
+               @IF_INTEGER64@ OpCapability Int64
                OpMemoryModel PhysicalStorageBuffer64 GLSL450
                OpEntryPoint GLCompute %main "fiat_scatter" %global_id %push
                OpExecutionModeId %main LocalSizeId %group_size %one %one
@@ -35,7 +35,7 @@
 @IF_INT64@      %int64 = OpTypeInt 64 1
 @IF_FLOAT64@     %double = OpTypeFloat 64
      %uint_2 = OpTypeVector %uint 2
-     %uint64 = OpTypeInt 64 0
+     @IF_UINT64@ %uint64 = OpTypeInt 64 0
      %uint_3 = OpTypeVector %uint 3
 %element_pointer = OpTypePointer PhysicalStorageBuffer %@ELEMENT@
 %flag_pointer = OpTypePointer PhysicalStorageBuffer %uint

@@ -9,12 +9,12 @@
 ; tile = first / tile_size + WorkgroupId.x. Workgroup rank (the portable path):
 ; shared_offsets[d] starts at scanned[d * tiles + tile]. Round r handles element
 ; tile * tile_size + r * group_size + LocalInvocationId.x: every lane stores its digit
-; (or the sentinel, buckets) in shared_digits, barrier, counts equal digits at earlier
-; lanes (its rank in the round) and at all lanes (the round total), writes to
-; shared_offsets[digit] + rank, barrier, and the last lane of each digit advances
-; shared_offsets[digit] by the round total. Element order within the tile is
-; (round, lane), which is index order, so the scatter is stable.
-; Invariant (one reader per element): an invocation reads input[i] (and
+; (or the sentinel, buckets) in shared_digits. Stable bit ranking then orders the round
+; by digit: each digit bit is one stable partition, and each partition uses one
+; workgroup scan of the bit flags. The sorted position minus the first position of
+; that digit is the stable rank. Lane 0 advances shared_offsets[digit] by the round
+; total of each digit. Element order within the tile is (round, lane), which is index
+; order, so the scatter is stable.
 ; input_values[i]) only to write output[destination] (and output_values[destination]);
 ; those are different buffers.
 ; Push block (fiat stage protocol): input @0, output @8, scanned @16, input_values @24,
@@ -24,11 +24,11 @@
                OpCapability PhysicalStorageBufferAddresses
                OpCapability VulkanMemoryModel
                OpCapability VulkanMemoryModelDeviceScope
-               OpCapability Int64
+               @IF_INTEGER64@ OpCapability Int64
                OpCapability Linkage
        %glsl = OpExtInstImport "GLSL.std.450"
                OpMemoryModel PhysicalStorageBuffer64 Vulkan
-               OpEntryPoint GLCompute %main "fiat_stable_scatter" %local_id %group_id %push %shared_digits %shared_offsets
+               OpEntryPoint GLCompute %main "fiat_stable_scatter" %local_id %group_id %push %shared_digits %shared_offsets %shared_lanes %shared_digits_b %shared_lanes_b %shared_scan
                OpExecutionModeId %main LocalSizeId %group_size %one %one
                OpDecorate %fiat_key LinkageAttributes "fiat_key" Import
                OpDecorate %local_id BuiltIn LocalInvocationId
@@ -53,7 +53,7 @@
        %bool = OpTypeBool
        %uint = OpTypeInt 32 0
      %uint_2 = OpTypeVector %uint 2
-     %uint64 = OpTypeInt 64 0
+     @IF_UINT64@ %uint64 = OpTypeInt 64 0
    %key_zero = OpConstantNull %@KEY@
 %argument_count = OpConstant %uint 20
 %argument_array = OpTypeArray %uint %argument_count
@@ -67,9 +67,12 @@
 %push_uint_pointer = OpTypePointer PushConstant %uint
 %input_uint_3_pointer = OpTypePointer Input %uint_3
 %main_type = OpTypeFunction %void
+%scan_type = OpTypeFunction %void %bool
    %key_type = OpTypeFunction %uint %@KEY@
        %zero = OpConstant %uint 0
         %one = OpConstant %uint 1
+      %false = OpConstantFalse %bool
+       %true = OpConstantTrue %bool
         %two = OpConstant %uint 2
       %three = OpConstant %uint 3
        %four = OpConstant %uint 4
@@ -94,9 +97,53 @@
        %push = OpVariable %push_pointer PushConstant
 %shared_digits = OpVariable %shared_array_pointer Workgroup
 %shared_offsets = OpVariable %offset_array_pointer Workgroup
+%shared_lanes = OpVariable %shared_array_pointer Workgroup
+%shared_digits_b = OpVariable %shared_array_pointer Workgroup
+%shared_lanes_b = OpVariable %shared_array_pointer Workgroup
+%shared_scan = OpVariable %shared_array_pointer Workgroup
     %fiat_key = OpFunction %uint None %key_type
 %key_parameter = OpFunctionParameter %@KEY@
                OpFunctionEnd
+; Inclusive workgroup scan of %shared_scan. %scan_maximum selects max, otherwise sum.
+; Hillis-Steele, the same shape as the scan template.
+%scan_inclusive = OpFunction %void None %scan_type
+%scan_maximum = OpFunctionParameter %bool
+%scan_entry = OpLabel
+%scan_local_vector = OpLoad %uint_3 %local_id
+%scan_local = OpCompositeExtract %uint %scan_local_vector 0
+              OpBranch %scan_header
+%scan_header = OpLabel
+%scan_offset = OpPhi %uint %one %scan_entry %scan_offset_next %scan_continue
+%scan_more = OpULessThan %bool %scan_offset %group_size
+              OpLoopMerge %scan_exit %scan_continue None
+              OpBranchConditional %scan_more %scan_body %scan_exit
+%scan_body = OpLabel
+%scan_self_pointer = OpAccessChain %shared_uint_pointer %shared_scan %scan_local
+%scan_self = OpLoad %uint %scan_self_pointer NonPrivatePointer
+%scan_active = OpUGreaterThanEqual %bool %scan_local %scan_offset
+              OpSelectionMerge %scan_combined None
+              OpBranchConditional %scan_active %scan_combine %scan_combined
+%scan_combine = OpLabel
+%scan_peer_index = OpISub %uint %scan_local %scan_offset
+%scan_peer_pointer = OpAccessChain %shared_uint_pointer %shared_scan %scan_peer_index
+%scan_peer = OpLoad %uint %scan_peer_pointer NonPrivatePointer
+%scan_sum = OpIAdd %uint %scan_peer %scan_self
+%scan_max = OpExtInst %uint %glsl UMax %scan_peer %scan_self
+%scan_value = OpSelect %uint %scan_maximum %scan_max %scan_sum
+              OpBranch %scan_combined
+%scan_combined = OpLabel
+%scan_result = OpPhi %uint %scan_value %scan_combine %scan_self %scan_body
+              OpControlBarrier %workgroup %workgroup %semantics_workgroup
+              OpStore %scan_self_pointer %scan_result NonPrivatePointer
+              OpControlBarrier %workgroup %workgroup %semantics_workgroup
+              OpBranch %scan_continue
+%scan_continue = OpLabel
+%scan_offset_next = OpShiftLeftLogical %uint %scan_offset %one
+              OpBranch %scan_header
+%scan_exit = OpLabel
+              OpReturn
+              OpFunctionEnd
+
        %main = OpFunction %void None %main_type
       %entry = OpLabel
 %local_vector = OpLoad %uint_3 %local_id
@@ -163,67 +210,178 @@
 %digit_pointer = OpAccessChain %shared_uint_pointer %shared_digits %local
                OpStore %digit_pointer %digit NonPrivatePointer
                OpControlBarrier %workgroup %workgroup %semantics_workgroup
-      %valid = OpULessThan %bool %digit %buckets
-               OpSelectionMerge %after_rank None
-               OpBranchConditional %valid %rank_setup %after_rank
- %rank_setup = OpLabel
-               OpBranch %rank_header
-%rank_header = OpLabel
-       %lane = OpPhi %uint %zero %rank_setup %lane_next %rank_continue
-       %rank = OpPhi %uint %zero %rank_setup %rank_next %rank_continue
-      %total = OpPhi %uint %zero %rank_setup %total_next %rank_continue
-  %rank_more = OpULessThan %bool %lane %group_size
-               OpLoopMerge %rank_done %rank_continue None
-               OpBranchConditional %rank_more %rank_body %rank_done
-  %rank_body = OpLabel
-%lane_pointer = OpAccessChain %shared_uint_pointer %shared_digits %lane
- %lane_digit = OpLoad %uint %lane_pointer NonPrivatePointer
-       %same = OpIEqual %bool %lane_digit %digit
-    %earlier = OpULessThan %bool %lane %local
-%same_earlier = OpLogicalAnd %bool %same %earlier
-%rank_increment = OpSelect %uint %same_earlier %one %zero
-  %rank_next = OpIAdd %uint %rank %rank_increment
-%total_increment = OpSelect %uint %same %one %zero
- %total_next = OpIAdd %uint %total %total_increment
-  %lane_next = OpIAdd %uint %lane %one
-               OpBranch %rank_continue
-%rank_continue = OpLabel
-               OpBranch %rank_header
-  %rank_done = OpLabel
+%lane_slot = OpAccessChain %shared_uint_pointer %shared_lanes %local
+              OpStore %lane_slot %local NonPrivatePointer
+              OpControlBarrier %workgroup %workgroup %semantics_workgroup
+; Number of bits needed to represent the sentinel, which equals buckets.
+              OpBranch %bits_header
+%bits_header = OpLabel
+%bits = OpPhi %uint %zero %after_load %bits_next %bits_continue
+%bits_limit = OpPhi %uint %buckets %after_load %bits_limit_next %bits_continue
+%bits_more = OpUGreaterThan %bool %bits_limit %zero
+              OpLoopMerge %bits_done %bits_continue None
+              OpBranchConditional %bits_more %bits_body %bits_done
+%bits_body = OpLabel
+%bits_next = OpIAdd %uint %bits %one
+%bits_limit_next = OpShiftRightLogical %uint %bits_limit %one
+              OpBranch %bits_continue
+%bits_continue = OpLabel
+              OpBranch %bits_header
+%bits_done = OpLabel
+              OpBranch %bit_header
+%bit_header = OpLabel
+%bit = OpPhi %uint %zero %bits_done %bit_next %bit_continue
+%bit_more = OpULessThan %bool %bit %bits
+              OpLoopMerge %bit_done %bit_continue None
+              OpBranchConditional %bit_more %bit_body %bit_done
+%bit_body = OpLabel
+%bit_digit_pointer = OpAccessChain %shared_uint_pointer %shared_digits %local
+%bit_digit = OpLoad %uint %bit_digit_pointer NonPrivatePointer
+%bit_shifted = OpShiftRightLogical %uint %bit_digit %bit
+%bit_flag = OpBitwiseAnd %uint %bit_shifted %one
+%bit_scan_pointer = OpAccessChain %shared_uint_pointer %shared_scan %local
+              OpStore %bit_scan_pointer %bit_flag NonPrivatePointer
+              OpControlBarrier %workgroup %workgroup %semantics_workgroup
+              %scan_flags_done = OpFunctionCall %void %scan_inclusive %false
+%bit_inclusive_pointer = OpAccessChain %shared_uint_pointer %shared_scan %local
+%bit_inclusive = OpLoad %uint %bit_inclusive_pointer NonPrivatePointer
+%bit_exclusive = OpISub %uint %bit_inclusive %bit_flag
+%last_lane = OpISub %uint %group_size %one
+%bit_total_pointer = OpAccessChain %shared_uint_pointer %shared_scan %last_lane
+%bit_total = OpLoad %uint %bit_total_pointer NonPrivatePointer
+%bit_set = OpIEqual %bool %bit_flag %one
+%ones_destination = OpIAdd %uint %group_size %bit_exclusive
+%ones_destination_shifted = OpISub %uint %ones_destination %bit_total
+%zeros_destination = OpISub %uint %local %bit_exclusive
+%bit_destination = OpSelect %uint %bit_set %ones_destination_shifted %zeros_destination
+%bit_lane_pointer = OpAccessChain %shared_uint_pointer %shared_lanes %local
+%bit_lane = OpLoad %uint %bit_lane_pointer NonPrivatePointer
+              OpControlBarrier %workgroup %workgroup %semantics_workgroup
+%bit_digit_out = OpAccessChain %shared_uint_pointer %shared_digits_b %bit_destination
+              OpStore %bit_digit_out %bit_digit NonPrivatePointer
+%bit_lane_out = OpAccessChain %shared_uint_pointer %shared_lanes_b %bit_destination
+              OpStore %bit_lane_out %bit_lane NonPrivatePointer
+              OpControlBarrier %workgroup %workgroup %semantics_workgroup
+%bit_digit_back = OpAccessChain %shared_uint_pointer %shared_digits_b %local
+%bit_digit_sorted = OpLoad %uint %bit_digit_back NonPrivatePointer
+%bit_lane_back = OpAccessChain %shared_uint_pointer %shared_lanes_b %local
+%bit_lane_sorted = OpLoad %uint %bit_lane_back NonPrivatePointer
+              OpStore %bit_digit_pointer %bit_digit_sorted NonPrivatePointer
+              OpStore %bit_lane_pointer %bit_lane_sorted NonPrivatePointer
+              OpControlBarrier %workgroup %workgroup %semantics_workgroup
+              OpBranch %bit_continue
+%bit_continue = OpLabel
+%bit_next = OpIAdd %uint %bit %one
+              OpBranch %bit_header
+%bit_done = OpLabel
+%sorted_digit_pointer = OpAccessChain %shared_uint_pointer %shared_digits %local
+%sorted_digit = OpLoad %uint %sorted_digit_pointer NonPrivatePointer
+%is_first_lane = OpIEqual %bool %local %zero
+              OpSelectionMerge %start_done None
+              OpBranchConditional %is_first_lane %start_begin %start_check
+%start_begin = OpLabel
+              OpBranch %start_done
+%start_check = OpLabel
+%previous_position = OpISub %uint %local %one
+%previous_digit_pointer = OpAccessChain %shared_uint_pointer %shared_digits %previous_position
+%previous_digit = OpLoad %uint %previous_digit_pointer NonPrivatePointer
+%digit_changed = OpINotEqual %bool %sorted_digit %previous_digit
+%start_value = OpSelect %uint %digit_changed %local %zero
+              OpBranch %start_done
+%start_done = OpLabel
+%start_seed = OpPhi %uint %zero %start_begin %start_value %start_check
+%start_pointer = OpAccessChain %shared_uint_pointer %shared_scan %local
+              OpStore %start_pointer %start_seed NonPrivatePointer
+              OpControlBarrier %workgroup %workgroup %semantics_workgroup
+              %scan_starts_done = OpFunctionCall %void %scan_inclusive %true
+%start_loaded_pointer = OpAccessChain %shared_uint_pointer %shared_scan %local
+%digit_start = OpLoad %uint %start_loaded_pointer NonPrivatePointer
+%sorted_rank = OpISub %uint %local %digit_start
+%sorted_lane_pointer = OpAccessChain %shared_uint_pointer %shared_lanes %local
+%sorted_lane = OpLoad %uint %sorted_lane_pointer NonPrivatePointer
+%sorted_valid = OpULessThan %bool %sorted_digit %buckets
+              OpSelectionMerge %rank_store_done None
+              OpBranchConditional %sorted_valid %rank_store %rank_store_done
+%rank_store = OpLabel
+%rank_slot = OpAccessChain %shared_uint_pointer %shared_lanes_b %sorted_lane
+              OpStore %rank_slot %sorted_rank NonPrivatePointer
+              OpBranch %rank_store_done
+%rank_store_done = OpLabel
+              OpControlBarrier %workgroup %workgroup %semantics_workgroup
+%valid = OpULessThan %bool %digit %buckets
+              OpSelectionMerge %after_rank None
+              OpBranchConditional %valid %write_output %after_rank
+%write_output = OpLabel
+%rank_pointer = OpAccessChain %shared_uint_pointer %shared_lanes_b %local
+%rank = OpLoad %uint %rank_pointer NonPrivatePointer
 %base_pointer = OpAccessChain %shared_uint_pointer %shared_offsets %digit
- %digit_base = OpLoad %uint %base_pointer NonPrivatePointer
+%digit_base = OpLoad %uint %base_pointer NonPrivatePointer
 %destination = OpIAdd %uint %digit_base %rank
 %output_pointer = OpPtrAccessChain %key_pointer %output %destination
-               OpStore %output_pointer %key Aligned @KEY_BYTES@
-               OpSelectionMerge %after_values None
-               OpBranchConditional %carries_values %write_values %after_values
+              OpStore %output_pointer %key Aligned @KEY_BYTES@
+              OpSelectionMerge %after_values None
+              OpBranchConditional %carries_values %write_values %after_values
 %write_values = OpLabel
 %input_values_member = OpAccessChain %push_element_pointer %push %three
 %input_values = OpLoad %element_pointer %input_values_member
 %input_value_pointer = OpPtrAccessChain %element_pointer %input_values %index
-      %value = OpLoad %uint %input_value_pointer Aligned 4
+%value = OpLoad %uint %input_value_pointer Aligned 4
 %output_values_member = OpAccessChain %push_element_pointer %push %four
 %output_values = OpLoad %element_pointer %output_values_member
 %output_value_pointer = OpPtrAccessChain %element_pointer %output_values %destination
-               OpStore %output_value_pointer %value Aligned 4
-               OpBranch %after_values
+              OpStore %output_value_pointer %value Aligned 4
+              OpBranch %after_values
 %after_values = OpLabel
-               OpBranch %after_rank
- %after_rank = OpLabel
- %round_rank = OpPhi %uint %zero %after_load %rank %after_values
-%round_total = OpPhi %uint %zero %after_load %total %after_values
-               OpControlBarrier %workgroup %workgroup %semantics_workgroup
-%rank_plus_one = OpIAdd %uint %round_rank %one
-    %is_last = OpIEqual %bool %rank_plus_one %round_total
-%advances = OpLogicalAnd %bool %valid %is_last
-               OpSelectionMerge %after_advance None
-               OpBranchConditional %advances %advance_body %after_advance
+              OpBranch %after_rank
+%after_rank = OpLabel
+              OpControlBarrier %workgroup %workgroup %semantics_workgroup
+%is_lane_zero = OpIEqual %bool %local %zero
+              OpSelectionMerge %after_advance None
+              OpBranchConditional %is_lane_zero %advance_setup %after_advance
+%advance_setup = OpLabel
+              OpBranch %advance_header
+%advance_header = OpLabel
+%advance_position = OpPhi %uint %zero %advance_setup %advance_next %advance_continue
+%advance_more = OpULessThan %bool %advance_position %group_size
+              OpLoopMerge %advance_done %advance_continue None
+              OpBranchConditional %advance_more %advance_body %advance_done
 %advance_body = OpLabel
-%advance_pointer = OpAccessChain %shared_uint_pointer %shared_offsets %digit
-%advance_base = OpLoad %uint %advance_pointer NonPrivatePointer
-%advanced = OpIAdd %uint %advance_base %round_total
-               OpStore %advance_pointer %advanced NonPrivatePointer
-               OpBranch %after_advance
+%advance_digit_pointer = OpAccessChain %shared_uint_pointer %shared_digits %advance_position
+%advance_digit = OpLoad %uint %advance_digit_pointer NonPrivatePointer
+%advance_valid = OpULessThan %bool %advance_digit %buckets
+%advance_last_position = OpIAdd %uint %advance_position %one
+%advance_at_end = OpIEqual %bool %advance_last_position %group_size
+              OpSelectionMerge %advance_last_done None
+              OpBranchConditional %advance_at_end %advance_last_yes %advance_last_check
+%advance_last_yes = OpLabel
+              OpBranch %advance_last_done
+%advance_last_check = OpLabel
+%advance_next_digit_pointer = OpAccessChain %shared_uint_pointer %shared_digits %advance_last_position
+%advance_next_digit = OpLoad %uint %advance_next_digit_pointer NonPrivatePointer
+%advance_changes = OpINotEqual %bool %advance_next_digit %advance_digit
+              OpBranch %advance_last_done
+%advance_last_done = OpLabel
+%advance_is_last = OpPhi %bool %true %advance_last_yes %advance_changes %advance_last_check
+%advance_here = OpLogicalAnd %bool %advance_valid %advance_is_last
+              OpSelectionMerge %advance_store_done None
+              OpBranchConditional %advance_here %advance_store %advance_store_done
+%advance_store = OpLabel
+%advance_start_pointer = OpAccessChain %shared_uint_pointer %shared_scan %advance_position
+%advance_start = OpLoad %uint %advance_start_pointer NonPrivatePointer
+%advance_length_base = OpISub %uint %advance_position %advance_start
+%advance_length = OpIAdd %uint %advance_length_base %one
+%advance_offset_pointer = OpAccessChain %shared_uint_pointer %shared_offsets %advance_digit
+%advance_base = OpLoad %uint %advance_offset_pointer NonPrivatePointer
+%advanced = OpIAdd %uint %advance_base %advance_length
+              OpStore %advance_offset_pointer %advanced NonPrivatePointer
+              OpBranch %advance_store_done
+%advance_store_done = OpLabel
+              OpBranch %advance_continue
+%advance_continue = OpLabel
+%advance_next = OpIAdd %uint %advance_position %one
+              OpBranch %advance_header
+%advance_done = OpLabel
+              OpBranch %after_advance
 %after_advance = OpLabel
                OpBranch %round_continue
 %round_continue = OpLabel

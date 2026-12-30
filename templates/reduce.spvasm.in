@@ -17,7 +17,7 @@
 @IF_FLOAT64@               OpCapability Float64
                OpCapability VulkanMemoryModel
                OpCapability VulkanMemoryModelDeviceScope
-               OpCapability Int64
+               @IF_INTEGER64@ OpCapability Int64
                OpCapability Linkage
        %glsl = OpExtInstImport "GLSL.std.450"
                OpMemoryModel PhysicalStorageBuffer64 Vulkan
@@ -49,7 +49,7 @@
       %float = OpTypeFloat 32
         %int = OpTypeInt 32 1
        %uint = OpTypeInt 32 0
-     %uint64 = OpTypeInt 64 0
+     @IF_UINT64@ %uint64 = OpTypeInt 64 0
 @IF_INT64@      %int64 = OpTypeInt 64 1
 @IF_FLOAT64@     %double = OpTypeFloat 64
      %uint_2 = OpTypeVector %uint 2
@@ -112,7 +112,6 @@
 %tree_local_pointer = OpAccessChain %input_uint_pointer %local_id %zero
  %tree_local = OpLoad %uint %tree_local_pointer
   %tree_slot = OpAccessChain %shared_element_pointer %shared_values %tree_local
-               OpControlBarrier %workgroup %workgroup %semantics_workgroup
                OpStore %tree_slot %tree_value NonPrivatePointer
                OpControlBarrier %workgroup %workgroup %semantics_workgroup
  %tree_start = OpShiftRightLogical %uint %group_size %one

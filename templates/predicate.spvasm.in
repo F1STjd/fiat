@@ -8,7 +8,7 @@
                OpCapability Shader
                OpCapability PhysicalStorageBufferAddresses
 @IF_FLOAT64@               OpCapability Float64
-               OpCapability Int64
+               @IF_INTEGER64@ OpCapability Int64
                OpCapability Linkage
        %glsl = OpExtInstImport "GLSL.std.450"
                OpMemoryModel PhysicalStorageBuffer64 GLSL450
@@ -34,7 +34,7 @@
 @IF_INT64@      %int64 = OpTypeInt 64 1
 @IF_FLOAT64@     %double = OpTypeFloat 64
      %uint_2 = OpTypeVector %uint 2
-     %uint64 = OpTypeInt 64 0
+     @IF_UINT64@ %uint64 = OpTypeInt 64 0
 %argument_count = OpConstant %uint 26
 %argument_array = OpTypeArray %uint %argument_count
      %uint_3 = OpTypeVector %uint 3

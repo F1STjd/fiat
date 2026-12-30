@@ -15,7 +15,7 @@
                OpCapability PhysicalStorageBufferAddresses
                OpCapability VulkanMemoryModel
                OpCapability VulkanMemoryModelDeviceScope
-               OpCapability Int64
+               @IF_INTEGER64@ OpCapability Int64
                OpCapability Linkage
        %glsl = OpExtInstImport "GLSL.std.450"
                OpMemoryModel PhysicalStorageBuffer64 Vulkan
@@ -41,7 +41,7 @@
        %bool = OpTypeBool
        %uint = OpTypeInt 32 0
      %uint_2 = OpTypeVector %uint 2
-     %uint64 = OpTypeInt 64 0
+     @IF_UINT64@ %uint64 = OpTypeInt 64 0
 %argument_count = OpConstant %uint 26
 %argument_array = OpTypeArray %uint %argument_count
      %uint_3 = OpTypeVector %uint 3
@@ -92,7 +92,6 @@
       %input = OpLoad %key_pointer %input_member
 %counts_member = OpAccessChain %push_element_pointer %push %one
      %counts = OpLoad %element_pointer %counts_member
-               OpControlBarrier %workgroup %workgroup %semantics_workgroup
       %index = OpIAdd %uint %first %invocation
 %within_count = OpULessThan %bool %index %count
                OpSelectionMerge %after_count None
