@@ -422,6 +422,7 @@ public:
     requires std::same_as<Type, std::uint64_t>;
 
   template<operand_for<Type> Right>
+    requires scalar<Type>
   constexpr
   auto
   operator +=(const Right& right) -> value&
@@ -431,6 +432,7 @@ public:
   }
 
   template<operand_for<Type> Right>
+    requires scalar<Type>
   constexpr
   auto
   operator -=(const Right& right) -> value&
@@ -440,6 +442,7 @@ public:
   }
 
   template<operand_for<Type> Right>
+    requires scalar<Type>
   constexpr
   auto
   operator *=(const Right& right) -> value&
@@ -449,6 +452,7 @@ public:
   }
 
   template<operand_for<Type> Right>
+    requires scalar<Type>
   constexpr
   auto
   operator /=(const Right& right) -> value&
@@ -464,7 +468,7 @@ private:
 
 inline
 void
-literal_out_of_range([[maybe_unused]] std::string_view reason)
+trace_error([[maybe_unused]] std::string_view reason)
 {}
 
 template<class Target, std::integral Literal>
@@ -496,14 +500,14 @@ to_scalar(Literal literal) -> Type
   {
     if (literal < 0)
     {
-      literal_out_of_range("negative literal for unsigned fiat value");
+      trace_error("negative literal for unsigned fiat value");
     }
   }
   if constexpr (std::integral<Type> && std::integral<Literal>)
   {
     if (!std::in_range<Type>(literal))
     {
-      literal_out_of_range("literal does not fit the element_type");
+      trace_error("literal does not fit the element_type");
     }
   }
   if constexpr (
@@ -512,7 +516,7 @@ to_scalar(Literal literal) -> Type
   {
     if (!exact_in_floating_point<Type>(literal))
     {
-      literal_out_of_range(
+      trace_error(
         "integer literal loses precision as floating-point fiat scalar");
     }
   }
@@ -764,6 +768,42 @@ template<scalar Type, operand_for<Type> Right>
 constexpr auto
 operator !=(const value<Type>& left, const Right& right) -> value<bool>
 { return compare(comparison::not_equal, left, right); }
+
+export
+template<scalar Type, literal_for<Type> Left>
+constexpr auto
+operator >(const Left& left, const value<Type>& right) -> value<bool>
+{ return compare(comparison::less, right, left); }
+
+export
+template<scalar Type, literal_for<Type> Left>
+constexpr auto
+operator >=(const Left& left, const value<Type>& right) -> value<bool>
+{ return compare(comparison::less_equal, right, left); }
+
+export
+template<scalar Type, literal_for<Type> Left>
+constexpr auto
+operator <(const Left& left, const value<Type>& right) -> value<bool>
+{ return compare(comparison::greater, right, left); }
+
+export
+template<scalar Type, literal_for<Type> Left>
+constexpr auto
+operator <=(const Left& left, const value<Type>& right) -> value<bool>
+{ return compare(comparison::greater_equal, right, left); }
+
+export
+template<scalar Type, literal_for<Type> Left>
+constexpr auto
+operator ==(const Left& left, const value<Type>& right) -> value<bool>
+{ return compare(comparison::equal, right, left); }
+
+export
+template<scalar Type, literal_for<Type> Left>
+constexpr auto
+operator !=(const Left& left, const value<Type>& right) -> value<bool>
+{ return compare(comparison::not_equal, right, left); }
 
 template<scalar Type, class IfTrue, class IfFalse>
 constexpr

@@ -976,7 +976,8 @@ emit_function_module(std::span<const instruction> instructions)
   };
   layout.bool_type = label_id(layout, instructions) + 1U;
 
-  spirv::writer out {layout.bool_type + 1U};
+  layout.glsl_std_450 = layout.bool_type + 1U;
+  spirv::writer out {layout.glsl_std_450 + 1U};
   out.emit(
     spirv::opcode::capability, {std::to_underlying(spirv::capability::shader)});
   if constexpr (std::same_as<Element, double>)
@@ -1000,6 +1001,9 @@ emit_function_module(std::span<const instruction> instructions)
       std::to_underlying(spirv::addressing_model::logical),
       std::to_underlying(spirv::memory_model::glsl450),
     });
+  std::vector<std::uint32_t> glsl_import {layout.glsl_std_450};
+  glsl_import.append_range(spirv::literal_string("GLSL.std.450"));
+  out.emit(spirv::opcode::ext_inst_import, glsl_import);
 
   std::vector<std::uint32_t> decorate {
     layout.function,

@@ -66,10 +66,6 @@ static_assert(
 
 } // namespace detail
 
-export inline constexpr std::size_t reduce_result_offset {4UZ};
-static_assert(
-  reduce_result_offset == 4UZ, "scratch member 1 holds the reduced value");
-
 export template<scalar Element>
 inline constexpr std::size_t partial_result_offset {sizeof(Element)};
 
