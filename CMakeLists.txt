@@ -143,6 +143,9 @@ fiat_add_template(contract_float contract)
 fiat_add_template(contract_cooperative contract_cooperative)
 fiat_add_template(contract_epilogue contract_epilogue)
 fiat_add_template(contract_cooperative_epilogue contract_cooperative_epilogue)
+fiat_add_template(
+  contract_cooperative_per_element_epilogue
+  contract_cooperative_per_element_epilogue)
 
 foreach(ELEMENT IN ITEMS uint uint64)
   fiat_configure_element_tokens(${ELEMENT})

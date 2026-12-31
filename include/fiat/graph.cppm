@@ -590,7 +590,7 @@ analyze(const std::tuple<Nodes...>& all_nodes)
     {
       graph_error("graph port bytes differ from its fixed stage size");
     }
-    if (std::ranges::any_of(prior_ports, [ & ](graph_port prior) -> bool {
+    if (std::ranges::any_of(prior_ports, [ & ](const graph_port& prior) -> bool {
           return bound(prior) &&
                  prior.identity == port.identity &&
                  prior.bytes != port.bytes;
@@ -598,7 +598,7 @@ analyze(const std::tuple<Nodes...>& all_nodes)
     {
       graph_error("graph ports of one logical buffer differ in bytes");
     }
-    if (std::ranges::any_of(prior_ports, [ & ](graph_port prior) -> bool {
+    if (std::ranges::any_of(prior_ports, [ & ](const graph_port& prior) -> bool {
           return bound(prior) &&
                  prior.identity == port.identity &&
                  prior.initially_available != port.initially_available;
@@ -612,7 +612,7 @@ analyze(const std::tuple<Nodes...>& all_nodes)
       graph_error("graph workspace buffers cannot be initially available");
     }
     const auto found =
-      std::ranges::find_if(prior_ports, [ & ](graph_port prior) -> bool {
+      std::ranges::find_if(prior_ports, [ & ](const graph_port& prior) -> bool {
         return bound(prior) &&
                prior.allocation_identity == port.allocation_identity &&
                prior.region == port.region;

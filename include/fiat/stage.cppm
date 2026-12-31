@@ -41,6 +41,12 @@ export enum class collective_method : std::uint8_t
   subgroup,
 };
 
+export enum class cooperative_epilogue_path : std::uint8_t
+{
+  workgroup_memory,
+  per_element,
+};
+
 export struct device_chosen_t
 {
   explicit device_chosen_t() = default;
@@ -942,8 +948,9 @@ using splice_positions =
 template<
   scalar Element,
   class Stage,
-  collective_method Method,
-  scan_method       Scan,
+  collective_method         Method,
+  scan_method               Scan,
+  cooperative_epilogue_path EpiloguePath,
   std::size_t... Positions
 >
 constexpr
@@ -979,7 +986,13 @@ stage_module(std::index_sequence<Positions...>) -> std::vector<std::uint32_t>
     const std::span<const std::uint32_t> words =
       cooperative
         ? (epilogue
-              ? std::span<const std::uint32_t> {contract_cooperative_epilogue_words}
+              ? (EpiloguePath == cooperative_epilogue_path::per_element
+                    ? std::span<
+                        const std::uint32_t
+                      > {contract_cooperative_per_element_epilogue_words}
+                    : std::span<
+                        const std::uint32_t
+                      > {contract_cooperative_epilogue_words})
               : std::span<const std::uint32_t> {contract_cooperative_words})
         : (epilogue ? std::span<const std::uint32_t> {contract_epilogue_words}
                     : std::span<const std::uint32_t> {contract_float_words});
@@ -1004,10 +1017,15 @@ export template<
   archetype_stage<Element> Stage,
   collective_method        Method =
     Stage::schedule.collective.value_or(collective_method::workgroup),
-  scan_method Scan = Stage::schedule.scan.value_or(scan_method::reduce_then_scan)
+  scan_method Scan =
+    Stage::schedule.scan.value_or(scan_method::reduce_then_scan),
+  cooperative_epilogue_path EpiloguePath =
+    cooperative_epilogue_path::workgroup_memory
 >
 inline constexpr std::size_t stage_word_count =
-  stage_module<Element, Stage, Method, Scan>(splice_positions<Stage> {}).size();
+  stage_module<Element, Stage, Method, Scan, EpiloguePath>(
+    splice_positions<Stage> {})
+    .size();
 
 export
 template<
@@ -1015,11 +1033,16 @@ template<
   archetype_stage<Element> Stage,
   collective_method        Method = Stage::schedule.collective.value_or(
     collective_method::workgroup),
-  scan_method Scan = Stage::schedule.scan.value_or(scan_method::reduce_then_scan)
+  scan_method Scan = Stage::schedule.scan.value_or(
+    scan_method::reduce_then_scan),
+  cooperative_epilogue_path EpiloguePath =
+    cooperative_epilogue_path::workgroup_memory
 >
 consteval auto
-compile(const Stage&)
-  -> std::array<std::uint32_t, stage_word_count<Element, Stage, Method, Scan>>
+compile(const Stage&) -> std::array<
+  std::uint32_t,
+  stage_word_count<Element, Stage, Method, Scan, EpiloguePath>
+>
 {
   static_assert(
     Method == collective_method::workgroup ||
@@ -1061,8 +1084,12 @@ compile(const Stage&)
     dispatch_push_of<Stage, Element>.size() <= skeleton_push_bytes,
     "fiat stage ports and arguments must fit the 128-byte skeleton push block");
   const std::vector<std::uint32_t> words =
-    stage_module<Element, Stage, Method, Scan>(splice_positions<Stage> {});
-  std::array<std::uint32_t, stage_word_count<Element, Stage, Method, Scan>>
+    stage_module<Element, Stage, Method, Scan, EpiloguePath>(
+      splice_positions<Stage> {});
+  std::array<
+    std::uint32_t,
+    stage_word_count<Element, Stage, Method, Scan, EpiloguePath>
+  >
     result {};
   std::ranges::copy(words, result.begin());
   return result;
