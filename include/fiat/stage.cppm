@@ -159,6 +159,39 @@ concept forced_fused_compact = std::same_as<
 export template<compact_method Method>
 inline constexpr forced_compact_method_t<Method> forced_compact_method {};
 
+export enum class histogram_dispatch
+{
+  grid_stride,
+  per_element,
+};
+
+export template<histogram_dispatch Dispatch>
+struct histogram_dispatch_t
+{
+  static constexpr histogram_dispatch dispatch {Dispatch};
+};
+
+export template<histogram_dispatch Dispatch>
+inline constexpr histogram_dispatch_t<Dispatch> histogram_dispatch_tag {};
+
+export inline constexpr auto grid_stride_histogram {
+  histogram_dispatch_tag<histogram_dispatch::grid_stride>,
+};
+
+export inline constexpr auto per_element_histogram {
+  histogram_dispatch_tag<histogram_dispatch::per_element>,
+};
+
+template<class Tag>
+inline constexpr bool is_histogram_dispatch_tag {false};
+
+template<histogram_dispatch Dispatch>
+inline constexpr bool
+  is_histogram_dispatch_tag<histogram_dispatch_t<Dispatch>> {true};
+
+export template<class Tag>
+concept histogram_dispatch_tag_type = is_histogram_dispatch_tag<Tag>;
+
 template<class Path>
 inline constexpr bool is_compact_method_path {false};
 
@@ -1007,6 +1040,30 @@ stage_module(std::index_sequence<Positions...>) -> std::vector<std::uint32_t>
   }
   else
   {
+    if constexpr (
+      Stage::skeleton == skeleton_kind::histogram &&
+      requires { Stage::dispatch; })
+    {
+      if constexpr (Stage::dispatch == histogram_dispatch::grid_stride)
+      {
+        if constexpr (Method == collective_method::subgroup)
+        {
+          return splice<Element>(
+            key_words<Element>(
+              histogram_subgroup_grid_stride_uint_words,
+              histogram_subgroup_grid_stride_uint64_words),
+            traces);
+        }
+        else
+        {
+          return splice<Element>(
+            key_words<Element>(
+              histogram_grid_stride_uint_words,
+              histogram_grid_stride_uint64_words),
+            traces);
+        }
+      }
+    }
     return splice<Element>(
       skeleton_words<Stage::skeleton, Element, Method, Scan>(), traces);
   }

@@ -151,7 +151,12 @@ foreach(ELEMENT IN ITEMS uint uint64)
   fiat_configure_element_tokens(${ELEMENT})
   set(KEY "${ELEMENT}")
   set(KEY_BYTES "${ELEMENT_BYTES}")
-  foreach(TEMPLATE IN ITEMS histogram tile_histogram stable_scatter)
+  foreach(
+    TEMPLATE IN ITEMS
+    histogram
+    histogram_grid_stride
+    tile_histogram
+    stable_scatter)
     fiat_add_template(${TEMPLATE}_${ELEMENT} ${TEMPLATE})
   endforeach()
 endforeach()
@@ -186,6 +191,7 @@ foreach(ELEMENT IN ITEMS uint uint64)
   foreach(
     TEMPLATE IN ITEMS
     histogram_subgroup
+    histogram_subgroup_grid_stride
     tile_histogram_subgroup
     stable_scatter_subgroup)
     fiat_add_template(${TEMPLATE}_${ELEMENT} ${TEMPLATE})

@@ -414,7 +414,8 @@ export template<
   std::uint32_t  Buckets,
   histogram_mode Mode,
   class Key,
-  collective_path Path = device_chosen_t
+  collective_path    Path     = device_chosen_t,
+  histogram_dispatch Dispatch = histogram_dispatch::grid_stride
 >
 struct histogram_stage
 {
@@ -433,9 +434,18 @@ struct histogram_stage
         Mode == histogram_mode::privatized
           ? histogram_entry
           : histogram_global_entry,
+      .extent =
+        Dispatch == histogram_dispatch::grid_stride
+          ? dispatch_extent::grid_stride
+          : dispatch_extent::per_element,
+      .maximum_groups =
+        Dispatch == histogram_dispatch::grid_stride
+          ? detail::partial_group_limit
+          : 0U,
     },
   };
-  static constexpr std::uint32_t buckets {Buckets};
+  static constexpr std::uint32_t      buckets {Buckets};
+  static constexpr histogram_dispatch dispatch {Dispatch};
 
   template<unsigned_scalar Element>
   using ports = std::tuple<
@@ -1612,11 +1622,28 @@ template<
   histogram_mode Mode,
   class Key,
   class Existing,
-  collective_path Path
+  histogram_dispatch ExistingDispatch,
+  collective_path    Path
 >
 constexpr auto
-operator |(histogram_stage<Buckets, Mode, Key, Existing> stage, Path)
-  -> histogram_stage<Buckets, Mode, Key, Path>
+operator |(
+  histogram_stage<Buckets, Mode, Key, Existing, ExistingDispatch> stage, Path)
+  -> histogram_stage<Buckets, Mode, Key, Path, ExistingDispatch>
+{ return {.arguments = std::move(stage.arguments)}; }
+
+export
+template<
+  std::uint32_t  Buckets,
+  histogram_mode Mode,
+  class Key,
+  collective_path             Existing,
+  histogram_dispatch          ExistingDispatch,
+  histogram_dispatch_tag_type Tag
+>
+constexpr auto
+operator |(
+  histogram_stage<Buckets, Mode, Key, Existing, ExistingDispatch> stage, Tag)
+  -> histogram_stage<Buckets, Mode, Key, Existing, Tag::dispatch>
 { return {.arguments = std::move(stage.arguments)}; }
 
 export

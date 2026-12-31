@@ -420,6 +420,15 @@ inline constexpr auto histogram_uint64_words =
 #embed "histogram_uint64.spv"
   }));
 
+inline constexpr auto histogram_grid_stride_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "histogram_grid_stride_uint.spv"
+  }));
+inline constexpr auto histogram_grid_stride_uint64_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "histogram_grid_stride_uint64.spv"
+  }));
+
 inline constexpr auto histogram_subgroup_uint_words =
   assemble_words(std::to_array<unsigned char>({
 #embed "histogram_subgroup_uint.spv"
@@ -427,6 +436,15 @@ inline constexpr auto histogram_subgroup_uint_words =
 inline constexpr auto histogram_subgroup_uint64_words =
   assemble_words(std::to_array<unsigned char>({
 #embed "histogram_subgroup_uint64.spv"
+  }));
+
+inline constexpr auto histogram_subgroup_grid_stride_uint_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "histogram_subgroup_grid_stride_uint.spv"
+  }));
+inline constexpr auto histogram_subgroup_grid_stride_uint64_words =
+  assemble_words(std::to_array<unsigned char>({
+#embed "histogram_subgroup_grid_stride_uint64.spv"
   }));
 
 inline constexpr auto tile_histogram_uint_words =
